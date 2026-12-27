@@ -91,7 +91,6 @@ def write_stereo_wav(path, samples_lr, sr=48000):
 
 
 def generate_cinematic_sfx(work_dir):
-    """Synthesize broadcast-grade documentary SFX (boom, 2 whooshes, riser)."""
     sr = 48000
     rng = random.Random(42)
 
@@ -271,14 +270,17 @@ def build_paced_voiceover(vo_studio, work_dir, total_clips_dur):
     return vo_paced, pauses
 
 
-def draw_parchment_scroll(out_png, date_text, serif_path):
-    w, h = 1080, 1920
+def draw_parchment_scroll(out_png, date_text, serif_path, w, h):
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    sx, sy, sw, sh = 120, 292, 290, 82
+    if h > w:  # 9:16 Shorts
+        sx, sy, sw, sh, chain_top = 120, 292, 290, 82, 210
+    else:      # 16:9 YouTube
+        sx, sy, sw, sh, chain_top = 84, 72, 300, 82, 0
+
     for cx in (sx + 38, sx + sw - 38):
-        for cy in range(210, sy, 14):
+        for cy in range(chain_top, sy, 14):
             draw.ellipse([cx - 5, cy, cx + 5, cy + 12], outline=(35, 30, 26, 230), width=3)
 
     draw.rounded_rectangle([sx + 6, sy + 8, sx + sw + 6, sy + sh + 8], radius=10, fill=(0, 0, 0, 140))
@@ -310,30 +312,32 @@ def draw_parchment_scroll(out_png, date_text, serif_path):
     img.save(out_png)
 
 
-def draw_hook_heading(out_png, kicker, title, serif_path):
-    w, h = 1080, 1920
+def draw_hook_heading(out_png, kicker, title, serif_path, w, h):
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    font_k = ImageFont.truetype(serif_path, 40)
-    font_t = ImageFont.truetype(serif_path, 72)
+    is_vertical = h > w
+    font_k = ImageFont.truetype(serif_path, 40 if is_vertical else 42)
+    font_t = ImageFont.truetype(serif_path, 72 if is_vertical else 84)
+    rule_w = 240 if is_vertical else 300
+    max_w = 750 if is_vertical else 1400
+    y = 430 if is_vertical else 340
 
-    y = 430
     k_txt = kicker.upper()
     kb = draw.textbbox((0, 0), k_txt, font=font_k)
     kw = kb[2] - kb[0]
     draw.text(((w - kw) // 2 + 2, y + 2), k_txt, font=font_k, fill=(0, 0, 0, 220))
     draw.text(((w - kw) // 2, y), k_txt, font=font_k, fill=(230, 46, 61, 255))
 
-    y += 56
-    draw.rectangle([(w - 240) // 2, y, (w + 240) // 2, y + 3], fill=(200, 30, 43, 255))
+    y += 58
+    draw.rectangle([(w - rule_w) // 2, y, (w + rule_w) // 2, y + 3], fill=(200, 30, 43, 255))
     y += 22
 
     words = title.upper().split()
     lines, cur = [], ""
     for word in words:
         test = (cur + " " + word).strip()
-        if draw.textbbox((0, 0), test, font=font_t)[2] <= 750:
+        if draw.textbbox((0, 0), test, font=font_t)[2] <= max_w:
             cur = test
         else:
             if cur:
@@ -342,32 +346,34 @@ def draw_hook_heading(out_png, kicker, title, serif_path):
     if cur:
         lines.append(cur)
 
+    line_step = 84 if is_vertical else 96
     for line in lines:
         lb = draw.textbbox((0, 0), line, font=font_t)
         lw = lb[2] - lb[0]
         draw.text(((w - lw) // 2 + 3, y + 4), line, font=font_t, fill=(0, 0, 0, 230))
         draw.text(((w - lw) // 2, y), line, font=font_t, fill=(255, 255, 255, 255))
-        y += 84
+        y += line_step
 
     img.save(out_png)
 
 
-def draw_chapter_heading(out_png, stat_text, label_text, serif_path, sans_path):
-    w, h = 1080, 1920
+def draw_chapter_heading(out_png, stat_text, label_text, serif_path, sans_path, w, h):
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    font_s = ImageFont.truetype(serif_path, 78)
-    font_l = ImageFont.truetype(sans_path, 32)
+    is_vertical = h > w
+    font_s = ImageFont.truetype(serif_path, 78 if is_vertical else 86)
+    font_l = ImageFont.truetype(sans_path, 32 if is_vertical else 34)
+    rule_w = 220 if is_vertical else 280
+    y = 560 if is_vertical else 380
 
-    y = 560
     sb = draw.textbbox((0, 0), stat_text.upper(), font=font_s)
     sw = sb[2] - sb[0]
     draw.text(((w - sw) // 2 + 3, y + 4), stat_text.upper(), font=font_s, fill=(0, 0, 0, 230))
     draw.text(((w - sw) // 2, y), stat_text.upper(), font=font_s, fill=(255, 255, 255, 255))
 
-    y += 96
-    draw.rectangle([(w - 220) // 2, y, (w + 220) // 2, y + 3], fill=(200, 30, 43, 255))
+    y += 96 if is_vertical else 104
+    draw.rectangle([(w - rule_w) // 2, y, (w + rule_w) // 2, y + 3], fill=(200, 30, 43, 255))
     y += 22
 
     spaced = " ".join(list(label_text.upper()))
@@ -378,8 +384,7 @@ def draw_chapter_heading(out_png, stat_text, label_text, serif_path, sans_path):
     img.save(out_png)
 
 
-def draw_crimson_vignette(out_png):
-    w, h = 1080, 1920
+def draw_crimson_vignette(out_png, w, h):
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     px = img.load()
     cx, cy = w / 2.0, h / 2.0
@@ -400,6 +405,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input-dir", required=True)
     parser.add_argument("--output-file", required=True)
+    parser.add_argument("--aspect", default="9:16", choices=["9:16", "16:9"])
     parser.add_argument("--date-scroll", default="1914 AD")
     parser.add_argument("--kicker", default="HISTORICAL ARCHIVE")
     parser.add_argument("--title", default="THE UNTOLD STORY")
@@ -407,7 +413,7 @@ def main():
     parser.add_argument("--chapter-label", default="")
     args = parser.parse_args()
 
-    w, h = 1080, 1920
+    w, h = (1080, 1920) if args.aspect == "9:16" else (1920, 1080)
     work = Path("work")
     work.mkdir(exist_ok=True)
     Path(args.output_file).parent.mkdir(parents=True, exist_ok=True)
@@ -416,7 +422,6 @@ def main():
     serif_font = find_serif_font()
     sans_font = find_sans_font()
 
-    # Auto-generate studio cinematic SFX for any missing boom / whoosh / riser
     auto_sfx = generate_cinematic_sfx(work)
     if not sfx["boom"]:
         sfx["boom"] = auto_sfx["boom"]
@@ -425,15 +430,12 @@ def main():
     if not sfx["riser"]:
         sfx["riser"] = auto_sfx["riser"]
 
-    # 1. Master voiceover with 7-stage broadcast booth chain
     vo_studio = work / "vo_studio.wav"
     run(["ffmpeg", "-y", "-i", str(voice_raw), "-af", VOICE_FILTER, "-ar", "48000", "-ac", "2", str(vo_studio)])
 
-    # 2. Sequential NON-REPEATING clips
     clip_durs = [max(0.5, get_duration(v) - 0.05) for v in videos]
     total_clips_dur = sum(clip_durs)
 
-    # 3. Pace voiceover with natural 1.1s-1.8s breathing pauses
     vo_final, pauses = build_paced_voiceover(vo_studio, work, total_clips_dur)
     vo_final_dur = get_duration(vo_final)
     total_dur = total_clips_dur
@@ -481,26 +483,24 @@ def main():
     video_track = work / "video_track.mp4"
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_v), "-c", "copy", str(video_track)])
 
-    # 4. Overlays (NO captions)
     scroll_png = work / "scroll.png"
     hook_png = work / "hook.png"
     crimson_png = work / "crimson.png"
-    draw_parchment_scroll(scroll_png, args.date_scroll, serif_font)
-    draw_hook_heading(hook_png, args.kicker, args.title, serif_font)
-    draw_crimson_vignette(crimson_png)
+    draw_parchment_scroll(scroll_png, args.date_scroll, serif_font, w, h)
+    draw_hook_heading(hook_png, args.kicker, args.title, serif_font, w, h)
+    draw_crimson_vignette(crimson_png, w, h)
 
     has_chapter = bool(args.chapter_stat.strip() and args.chapter_label.strip())
     chapter_png = work / "chapter.png"
     if has_chapter:
-        draw_chapter_heading(chapter_png, args.chapter_stat, args.chapter_label, serif_font, sans_font)
+        draw_chapter_heading(chapter_png, args.chapter_stat, args.chapter_label, serif_font, sans_font, w, h)
 
-    # 5. Composite overlays + cinematic audio mix
     inputs = [
-        "-i", str(video_track),   # 0
-        "-i", str(vo_final),      # 1
-        "-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(scroll_png),   # 2
-        "-loop", "1", "-t", "4.0", "-i", str(hook_png),                  # 3
-        "-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(crimson_png),  # 4
+        "-i", str(video_track),
+        "-i", str(vo_final),
+        "-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(scroll_png),
+        "-loop", "1", "-t", "4.0", "-i", str(hook_png),
+        "-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(crimson_png),
     ]
     next_idx = 5
 
@@ -547,7 +547,6 @@ def main():
         )
         mix_labels.append("[bgm]")
 
-    # SFX 1: Deep Cinematic Booms (Frame 0 hook, climax hit, breathing pauses, closing thud)
     boom_times = [0.03, climax_start, bgm_cut]
     for p_start, _ in pauses[:2]:
         if all(abs(p_start - bt) > 2.5 for bt in boom_times):
@@ -560,7 +559,6 @@ def main():
         af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.95[boom{bi_idx}];")
         mix_labels.append(f"[boom{bi_idx}]")
 
-    # SFX 2: Rotating Stereo Whooshes across every clip cut
     for ci, ct in enumerate(cut_times[:12]):
         wf = sfx["whoosh"][ci % len(sfx["whoosh"])]
         inputs += ["-i", str(wf)]
@@ -570,7 +568,6 @@ def main():
         af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.72[w{ci}];")
         mix_labels.append(f"[w{ci}]")
 
-    # SFX 3: Cinematic Tension Riser building into climax hit
     riser_start = max(0.5, climax_start - 3.1)
     inputs += ["-i", str(sfx["riser"])]
     si = next_idx
@@ -590,7 +587,7 @@ def main():
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(args.output_file),
     ])
-    print("DONE! Kosthani Style video with cinematic SFX saved:", args.output_file)
+    print("DONE! Kosthani Style video saved:", args.output_file)
 
 
 if __name__ == "__main__":
