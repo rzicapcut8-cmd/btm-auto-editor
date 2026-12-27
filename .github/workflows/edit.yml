@@ -1,4 +1,4 @@
-name: Behind The Money Auto-Editor
+name: The Kosthani Style Auto-Editor
 
 on:
   workflow_dispatch:
@@ -6,19 +6,21 @@ on:
       drive_folder_url:
         description: 'Google Drive Input Folder Link (Anyone with link)'
         required: true
-      aspect_ratio:
-        description: 'Video Aspect Ratio'
-        type: choice
-        default: '16:9'
-        options:
-          - '16:9'
-          - '9:16'
-      hook_title:
-        description: 'Frame 0 Hook Title'
-        default: 'BEHIND THE MONEY'
+      date_scroll:
+        description: 'Top-Left Parchment Date Scroll (e.g. 1914 AD)'
+        default: '1914 AD'
       kicker_text:
         description: 'Crimson Kicker Text'
-        default: 'DOCUMENTARY'
+        default: 'HISTORICAL ARCHIVE'
+      hook_title:
+        description: 'Frame 0 Hook Title'
+        default: 'THE UNTOLD STORY'
+      chapter_stat:
+        description: 'Optional Mid-Video Chapter Stat/Year (leave empty to skip)'
+        default: ''
+      chapter_label:
+        description: 'Optional Mid-Video Chapter Label'
+        default: ''
 
 jobs:
   render:
@@ -29,8 +31,10 @@ jobs:
       - name: Install FFmpeg, Fonts & Python Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-ebgaramond
-          pip install gdown faster-whisper pillow
+          sudo apt-get install -y ffmpeg fonts-ebgaramond curl
+          pip install gdown pillow
+          mkdir -p fonts
+          curl -sL "https://github.com/google/fonts/raw/main/ofl/montserrat/static/Montserrat-Bold.ttf" -o fonts/Montserrat-Bold.ttf || true
 
       - name: Download Files from Google Drive
         run: |
@@ -42,18 +46,20 @@ jobs:
           fi
           ls -la input
 
-      - name: Run Behind The Money Editor
+      - name: Run The Kosthani Style Editor
         run: |
-          python3 edit_btm.py \
+          python3 edit_kosthani.py \
             --input-dir input \
-            --output-file output/BTM_Final.mp4 \
-            --aspect "${{ github.event.inputs.aspect_ratio }}" \
+            --output-file output/Kosthani_Final.mp4 \
+            --date-scroll "${{ github.event.inputs.date_scroll }}" \
+            --kicker "${{ github.event.inputs.kicker_text }}" \
             --title "${{ github.event.inputs.hook_title }}" \
-            --kicker "${{ github.event.inputs.kicker_text }}"
+            --chapter-stat "${{ github.event.inputs.chapter_stat }}" \
+            --chapter-label "${{ github.event.inputs.chapter_label }}"
 
       - name: Save Final Video for Download
         uses: actions/upload-artifact@v4
         with:
-          name: BTM-Edited-Video
-          path: output/BTM_Final.mp4
+          name: Kosthani-Edited-Video
+          path: output/Kosthani_Final.mp4
           retention-days: 30
