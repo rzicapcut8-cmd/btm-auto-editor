@@ -94,113 +94,151 @@ def write_stereo_wav(path, samples_lr, sr=48000):
 
 
 def generate_dark_orchestral_bgm(work_dir, total_dur):
-    """Royalty-free dark documentary suspense strings + subtle war-drum pulse."""
+    """Royalty-free dark historical documentary score: Dm-Bb-Gm-A7 strings + haunting piano pulse + war drums."""
     sr = 48000
-    dur = max(10.0, total_dur + 2.0)
+    dur = max(12.0, total_dur + 2.0)
     n = int(sr * dur)
-    rng = random.Random(99)
     raw_bgm = work_dir / "raw_auto_bgm.wav"
     bgm_wav = work_dir / "auto_bgm_orchestral.wav"
 
+    # 4-bar dark documentary chord progression (4s per chord): Dm -> Bb -> Gm -> A
+    chords = [
+        # (bass, pad_low, pad_mid, arp_notes)
+        (73.42, 146.83, 220.00, [293.66, 349.23, 440.00, 349.23]),   # Dm
+        (58.27, 116.54, 174.61, [233.08, 293.66, 349.23, 293.66]),   # Bb
+        (98.00, 146.83, 196.00, [293.66, 392.00, 466.16, 392.00]),   # Gm
+        (55.00, 110.00, 164.81, [220.00, 277.18, 329.63, 277.18]),   # A
+    ]
+
     out = []
-    lp = 0.0
+    two_pi = 2.0 * math.pi
     for i in range(n):
         t = i / sr
         u = t / dur
-        swell = 0.72 + 0.28 * math.sin(2.0 * math.pi * 0.09 * t)
-        s1 = math.sin(2.0 * math.pi * 73.42 * t) * 0.40
-        s2 = math.sin(2.0 * math.pi * 110.0 * t + 0.4) * 0.26
-        s3 = math.sin(2.0 * math.pi * 146.83 * t + 1.1) * 0.16 * (0.6 + 0.4 * math.sin(0.25 * t))
-        s4 = math.sin(2.0 * math.pi * 174.61 * t) * (0.14 if 0.25 < u < 0.85 else 0.04)
+        bar_idx = int(t // 4.0) % 4
+        bar_t = t % 4.0
+        bass_f, low_f, mid_f, arp = chords[bar_idx]
 
+        # Smooth chord crossfade envelope
+        chord_env = min(1.0, bar_t / 0.35) * min(1.0, (4.0 - bar_t) / 0.25)
+        swell = 0.78 + 0.22 * math.sin(two_pi * 0.12 * t)
+
+        # Warm bowed cello / dark strings pad (rich harmonics, slightly detuned L/R for stereo width)
+        str_l = (
+            math.sin(two_pi * bass_f * t) * 0.34
+            + math.sin(two_pi * low_f * t) * 0.22
+            + math.sin(two_pi * low_f * 2.0 * t) * 0.08
+            + math.sin(two_pi * mid_f * 1.003 * t) * 0.16
+            + math.sin(two_pi * mid_f * 2.003 * t) * 0.05
+        ) * (0.45 + 0.55 * chord_env)
+        str_r = (
+            math.sin(two_pi * bass_f * t) * 0.34
+            + math.sin(two_pi * low_f * 0.997 * t) * 0.22
+            + math.sin(two_pi * low_f * 1.997 * t) * 0.08
+            + math.sin(two_pi * mid_f * 0.997 * t) * 0.16
+            + math.sin(two_pi * mid_f * 1.997 * t) * 0.05
+        ) * (0.45 + 0.55 * chord_env)
+
+        # Haunting documentary piano/harp ostinato pulse (clearly audible on phone & laptop speakers)
+        step_dur = 0.5
+        step_idx = int(bar_t // step_dur) % 4
+        nt = bar_t % step_dur
+        note_f = arp[step_idx]
+        p_env = min(1.0, nt / 0.012) * math.exp(-4.2 * nt)
+        piano = (
+            math.sin(two_pi * note_f * t) * 0.24
+            + math.sin(two_pi * note_f * 2.0 * t) * 0.10 * math.exp(-6.0 * nt)
+            + math.sin(two_pi * note_f * 3.0 * t) * 0.04 * math.exp(-9.0 * nt)
+        ) * p_env
+
+        # Subtle war-drum heartbeat pulse during middle escalation (30% -> 85%)
         drum = 0.0
-        if 0.35 <= u <= 0.82:
-            bt = t % 1.25
-            if bt < 0.35:
-                d_env = math.exp(-9.5 * bt)
-                d_phase = 2.0 * math.pi * (48.0 * bt + (45.0 / 12.0) * (1.0 - math.exp(-12.0 * bt)))
-                drum = math.sin(d_phase) * d_env * 0.32
+        if 0.30 <= u <= 0.88:
+            bt = t % 1.0
+            if bt < 0.32:
+                d_env = math.exp(-10.0 * bt)
+                d_phase = two_pi * (50.0 * bt + (45.0 / 12.0) * (1.0 - math.exp(-12.0 * bt)))
+                drum = math.sin(d_phase) * d_env * 0.24
 
-        lp = lp * 0.985 + rng.uniform(-1.0, 1.0) * 0.015
-        val_l = (s1 + s2 + s3 + s4 + drum + lp * 0.35) * swell * 0.68
-        val_r = (s1 + s2 * 0.96 + s3 * 1.04 + s4 + drum + lp * 0.35) * swell * 0.68
+        val_l = (str_l + piano * 0.92 + drum) * swell * 0.72
+        val_r = (str_r + piano * 1.08 + drum) * swell * 0.72
         out.append((val_l, val_r))
 
     write_stereo_wav(raw_bgm, out, sr)
     run([
         "ffmpeg", "-y", "-i", str(raw_bgm),
-        "-af", "lowpass=f=1800,aecho=0.8:0.88:60|120:0.4|0.25,loudnorm=I=-16:TP=-1.5",
+        "-af", "highpass=f=45,lowpass=f=3200,aecho=0.8:0.86:70|150:0.38|0.22,loudnorm=I=-14:TP=-1.2",
         "-ar", "48000", "-ac", "2", str(bgm_wav)
     ])
     return bgm_wav
 
 
 def generate_cinematic_sfx(work_dir):
-    """Synthesize documentary SFX: boom, 2 stereo whooshes, riser, gunshot, fire, war rumble."""
+    """Synthesize subtle, broadcast-balanced documentary SFX."""
     sr = 48000
     rng = random.Random(42)
     res = {}
 
-    # 1. Deep Sub-Bass Boom (2.6s)
+    # 1. Deep Sub-Bass Boom (2.4s)
     raw_boom, boom_wav = work_dir / "raw_boom.wav", work_dir / "auto_sfx_boom.wav"
     out, lp = [], 0.0
-    for i in range(int(sr * 2.6)):
+    for i in range(int(sr * 2.4)):
         t = i / sr
-        env = min(1.0, t / 0.008) * math.exp(-2.0 * t)
-        phase = 2.0 * math.pi * (34.0 * t + (64.0 / 8.5) * (1.0 - math.exp(-8.5 * t)))
-        sub = math.sin(phase) * 0.78 + math.sin(phase * 2.0) * 0.22 * math.exp(-4.5 * t)
-        lp = lp * 0.92 + rng.uniform(-1.0, 1.0) * 0.08
-        val = (sub + lp * 1.4 * math.exp(-13.0 * t)) * env * 0.92
+        env = min(1.0, t / 0.012) * math.exp(-2.2 * t)
+        phase = 2.0 * math.pi * (36.0 * t + (58.0 / 8.5) * (1.0 - math.exp(-8.5 * t)))
+        sub = math.sin(phase) * 0.78 + math.sin(phase * 2.0) * 0.20 * math.exp(-5.0 * t)
+        lp = lp * 0.93 + rng.uniform(-1.0, 1.0) * 0.07
+        val = (sub + lp * 1.1 * math.exp(-14.0 * t)) * env * 0.85
         out.append((val, val))
     write_stereo_wav(raw_boom, out, sr)
     run([
         "ffmpeg", "-y", "-i", str(raw_boom),
-        "-af", "lowpass=f=260,aecho=0.8:0.85:45|95:0.45|0.25,loudnorm=I=-13:TP=-1.0",
+        "-af", "lowpass=f=220,aecho=0.8:0.84:45|95:0.40|0.20,loudnorm=I=-16:TP=-1.5",
         "-ar", "48000", "-ac", "2", str(boom_wav)
     ])
     res["boom"] = boom_wav
 
-    # 2. Two Rotating Stereo Whooshes
+    # 2. Two Subtle Rotating Stereo Whooshes
     res["whoosh"] = []
-    for wi, (wdur, pan_dir, f_peak) in enumerate([(0.85, 1, 0.24), (0.95, -1, 0.16)], 1):
+    for wi, (wdur, pan_dir, f_peak) in enumerate([(0.75, 1, 0.18), (0.85, -1, 0.13)], 1):
         raw_w, w_wav = work_dir / f"raw_w{wi}.wav", work_dir / f"auto_sfx_whoosh{wi}.wav"
         wout, lp1, lp2 = [], 0.0, 0.0
         for i in range(int(sr * wdur)):
             t = i / sr
             u = t / wdur
-            env = math.sin(math.pi * u) ** 1.7
-            alpha = 0.02 + f_peak * (math.sin(math.pi * min(1.0, u * 1.05)) ** 2.2)
+            env = math.sin(math.pi * u) ** 2.0
+            alpha = 0.015 + f_peak * (math.sin(math.pi * min(1.0, u * 1.05)) ** 2.2)
             lp1 += alpha * (rng.uniform(-1.0, 1.0) - lp1)
-            lp2 += (alpha * 0.6) * (lp1 - lp2)
-            sig = ((lp1 - lp2 * 0.45) * 1.9 + math.sin(2.0 * math.pi * (55.0 + 70.0 * env) * t) * 0.18) * env
-            pan = 0.5 + 0.38 * pan_dir * (2.0 * u - 1.0)
-            wout.append((sig * (1.0 - pan) * 1.4, sig * pan * 1.4))
+            lp2 += (alpha * 0.55) * (lp1 - lp2)
+            sig = ((lp1 - lp2 * 0.45) * 1.6 + math.sin(2.0 * math.pi * (55.0 + 60.0 * env) * t) * 0.14) * env
+            pan = 0.5 + 0.35 * pan_dir * (2.0 * u - 1.0)
+            wout.append((sig * (1.0 - pan) * 1.3, sig * pan * 1.3))
         write_stereo_wav(raw_w, wout, sr)
         run([
             "ffmpeg", "-y", "-i", str(raw_w),
-            "-af", "highpass=f=75,lowpass=f=3200,aecho=0.8:0.8:25:0.25,loudnorm=I=-15:TP=-1.0",
+            "-af", "highpass=f=90,lowpass=f=2400,aecho=0.8:0.8:25:0.20,loudnorm=I=-18:TP=-1.5",
             "-ar", "48000", "-ac", "2", str(w_wav)
         ])
         res["whoosh"].append(w_wav)
 
-    # 3. Tension Riser (3.2s)
+    # 3. Subtle Tension Riser (3.0s)
     raw_r, r_wav = work_dir / "raw_riser.wav", work_dir / "auto_sfx_riser.wav"
     rout, lp, p1, p2 = [], 0.0, 0.0, 0.0
-    rdur = 3.2
+    rdur = 3.0
     for i in range(int(sr * rdur)):
         t = i / sr
         u = t / rdur
-        env = (u ** 2.1) * (1.0 if t < rdur - 0.03 else max(0.0, (rdur - t) / 0.03))
-        freq = 44.0 + 130.0 * (u ** 2.0)
+        env = (u ** 2.2) * (1.0 if t < rdur - 0.04 else max(0.0, (rdur - t) / 0.04))
+        freq = 44.0 + 115.0 * (u ** 2.0)
         p1 += 2.0 * math.pi * freq / sr
         p2 += 2.0 * math.pi * (freq * 1.5) / sr
-        lp += (0.015 + 0.25 * (u ** 2.0)) * (rng.uniform(-1.0, 1.0) - lp)
-        sig = (math.sin(p1) * 0.45 + math.sin(p2) * 0.25 + lp * 1.1) * env
+        lp += (0.012 + 0.20 * (u ** 2.0)) * (rng.uniform(-1.0, 1.0) - lp)
+        sig = (math.sin(p1) * 0.40 + math.sin(p2) * 0.22 + lp * 0.85) * env
         rout.append((sig, sig))
     write_stereo_wav(raw_r, rout, sr)
     run([
         "ffmpeg", "-y", "-i", str(raw_r),
-        "-af", "highpass=f=50,lowpass=f=3800,aecho=0.8:0.88:50|110:0.4|0.25,loudnorm=I=-14:TP=-1.0",
+        "-af", "highpass=f=60,lowpass=f=2800,aecho=0.8:0.86:50|110:0.35|0.20,loudnorm=I=-18:TP=-1.5",
         "-ar", "48000", "-ac", "2", str(r_wav)
     ])
     res["riser"] = r_wav
@@ -212,31 +250,30 @@ def generate_cinematic_sfx(work_dir):
         t = i / sr
         crack = rng.uniform(-1.0, 1.0) * math.exp(-38.0 * t)
         lp = lp * 0.88 + rng.uniform(-1.0, 1.0) * 0.12
-        tail = lp * math.exp(-3.2 * t) * 0.65
-        val = (crack * 0.9 + tail) * 0.85
+        val = (crack * 0.8 + lp * math.exp(-3.2 * t) * 0.60) * 0.80
         gout.append((val, val * 0.95))
     write_stereo_wav(raw_g, gout, sr)
     run([
         "ffmpeg", "-y", "-i", str(raw_g),
-        "-af", "highpass=f=110,lowpass=f=2400,aecho=0.8:0.75:90|210|380:0.45|0.28|0.15,loudnorm=I=-15:TP=-1.0",
+        "-af", "highpass=f=120,lowpass=f=2000,aecho=0.8:0.75:90|210|380:0.42|0.25|0.12,loudnorm=I=-18:TP=-1.5",
         "-ar", "48000", "-ac", "2", str(g_wav)
     ])
     res["gunshot"] = g_wav
 
-    # 5. Fire Crackle (4.0s)
+    # 5. Subtle Fire Crackle (4.0s)
     raw_f, f_wav = work_dir / "raw_fire.wav", work_dir / "auto_sfx_fire.wav"
     fout, lp = [], 0.0
     for i in range(int(sr * 4.0)):
         t = i / sr
         env = min(1.0, t / 0.4) * min(1.0, (4.0 - t) / 0.5)
         lp = lp * 0.95 + rng.uniform(-1.0, 1.0) * 0.05
-        pop = rng.uniform(-0.9, 0.9) if rng.random() < 0.0025 else 0.0
-        val = (lp * 0.7 + pop) * env * 0.7
+        pop = rng.uniform(-0.8, 0.8) if rng.random() < 0.002 else 0.0
+        val = (lp * 0.65 + pop) * env * 0.65
         fout.append((val, val))
     write_stereo_wav(raw_f, fout, sr)
     run([
         "ffmpeg", "-y", "-i", str(raw_f),
-        "-af", "highpass=f=180,lowpass=f=4500,loudnorm=I=-19:TP=-1.5",
+        "-af", "highpass=f=200,lowpass=f=4000,loudnorm=I=-22:TP=-1.5",
         "-ar", "48000", "-ac", "2", str(f_wav)
     ])
     res["fire"] = f_wav
@@ -248,13 +285,13 @@ def generate_cinematic_sfx(work_dir):
         t = i / sr
         env = min(1.0, t / 0.5) * min(1.0, (4.0 - t) / 0.6)
         lp = lp * 0.985 + rng.uniform(-1.0, 1.0) * 0.015
-        sub = math.sin(2.0 * math.pi * 42.0 * t) * 0.35 + math.sin(2.0 * math.pi * 58.0 * t) * 0.2
-        val = (lp * 2.5 + sub) * env * 0.7
+        sub = math.sin(2.0 * math.pi * 42.0 * t) * 0.30 + math.sin(2.0 * math.pi * 58.0 * t) * 0.18
+        val = (lp * 2.2 + sub) * env * 0.65
         tout.append((val, val))
     write_stereo_wav(raw_t, tout, sr)
     run([
         "ffmpeg", "-y", "-i", str(raw_t),
-        "-af", "lowpass=f=220,loudnorm=I=-17:TP=-1.5",
+        "-af", "lowpass=f=200,loudnorm=I=-20:TP=-1.5",
         "-ar", "48000", "-ac", "2", str(t_wav)
     ])
     res["rumble"] = t_wav
@@ -301,7 +338,6 @@ def find_inputs(input_dir):
 
 
 def analyze_script_cues(script_file, total_dur):
-    """Map script keywords proportionally to timeline timestamps for tragic dips & topic SFX."""
     cues = {"tragic": [], "gunshot": [], "fire": [], "rumble": []}
     if not script_file or not script_file.exists():
         cues["tragic"].append((total_dur * 0.62, min(total_dur - 1.0, total_dur * 0.62 + 4.5)))
@@ -539,7 +575,7 @@ def main():
     vo_studio = work / "vo_studio.wav"
     run(["ffmpeg", "-y", "-i", str(voice_raw), "-af", VOICE_FILTER, "-ar", "48000", "-ac", "2", str(vo_studio)])
 
-    # 2. Sequential NON-REPEATING clips (max 8.0s per unique clip for tight pacing)
+    # 2. Sequential NON-REPEATING clips (max 8.0s per unique clip)
     clip_durs = [min(8.0, max(0.5, get_duration(v) - 0.05)) for v in videos]
     total_dur = sum(clip_durs)
 
@@ -550,7 +586,7 @@ def main():
     tragic_windows = cues["tragic"][:3]
     climax_start = tragic_windows[0][0]
 
-    # 4. Generate built-in cinematic SFX + fallback Dark Orchestral BGM
+    # 4. Generate subtle cinematic SFX + clearly audible Dark Orchestral BGM fallback
     auto_sfx = generate_cinematic_sfx(work)
     if not sfx["boom"]:
         sfx["boom"] = auto_sfx["boom"]
@@ -642,24 +678,31 @@ def main():
         vf_chain.append(f"{v_last}[chap]overlay=0:0:enable='between(t,{ch_start:.2f},{ch_end:.2f})'[v4];")
         v_last = "[v4]"
 
-    if pauses:
-        p_expr = "+".join(f"between(t,{p[0]:.2f},{p[1]:.2f})" for p in pauses)
-        foley_vol = f"if(gt({p_expr},0),0.65,0.22)"
-        bgm_vol = f"if(gt({p_expr},0),0.34,if(gt({tragic_expr},0),0.07,0.145))"
-    else:
-        foley_vol = "0.22"
-        bgm_vol = f"if(gt({tragic_expr},0),0.07,0.145)"
+    # Real-time sidechain voice ducking for BGM & Natural Foley
+    af_chain = [
+        f"[1:a]apad=whole_dur={total_dur:.3f},asplit=3[vo_main][vo_sc_bgm][vo_sc_foley];",
+        "[0:a]volume=0.55[foley_pre];",
+        "[foley_pre][vo_sc_foley]sidechaincompress=threshold=0.025:ratio=4.5:attack=40:release=380:makeup=1[foley];",
+    ]
+    mix_labels = ["[vo_main]", "[foley]"]
 
-    af_chain = [f"[0:a]volume='{foley_vol}':eval=frame[foley];"]
-    mix_labels = ["[1:a]", "[foley]"]
-
+    # BGM: clearly audible during pauses (36%), sidechain-ducks smoothly under voice (~14-15%),
+    # dips to ~7% on tragic lines, and cuts abruptly (0.08s) on final CTA
     bgm_cut = max(1.0, min(vo_final_dur - 0.25, total_dur - 0.9))
     inputs += ["-stream_loop", "-1", "-i", str(bgm_raw)]
     bi = next_idx
     next_idx += 1
-    af_chain.append(f"[{bi}:a]atrim=0:{bgm_cut + 0.1:.3f},volume='{bgm_vol}':eval=frame,afade=t=out:st={bgm_cut:.3f}:d=0.08[bgm];")
+    af_chain.append(
+        f"[{bi}:a]aresample=48000,atrim=0:{bgm_cut + 0.1:.3f},"
+        f"volume='if(gt({tragic_expr},0),0.18,0.36)':eval=frame,"
+        f"afade=t=out:st={bgm_cut:.3f}:d=0.08[bgm_pre];"
+    )
+    af_chain.append(
+        "[bgm_pre][vo_sc_bgm]sidechaincompress=threshold=0.02:ratio=5.5:attack=35:release=420:makeup=1[bgm];"
+    )
     mix_labels.append("[bgm]")
 
+    # Subtle, non-overpowering Cinematic SFX levels
     boom_times = [0.03, climax_start, bgm_cut]
     for p_start, _ in pauses[:2]:
         if all(abs(p_start - bt) > 2.5 for bt in boom_times):
@@ -669,7 +712,7 @@ def main():
         si = next_idx
         next_idx += 1
         dms = max(0, int(bt * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.95[boom{idx_b}];")
+        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.38[boom{idx_b}];")
         mix_labels.append(f"[boom{idx_b}]")
 
     for ci, ct in enumerate(cut_times[:12]):
@@ -677,14 +720,14 @@ def main():
         si = next_idx
         next_idx += 1
         dms = max(0, int((ct - 0.35) * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.72[w{ci}];")
+        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.24[w{ci}];")
         mix_labels.append(f"[w{ci}]")
 
     inputs += ["-i", str(sfx["riser"])]
     si = next_idx
     next_idx += 1
-    dms = max(0, int((climax_start - 3.1) * 1000))
-    af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.75[riser];")
+    dms = max(0, int((climax_start - 3.0) * 1000))
+    af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.28[riser];")
     mix_labels.append("[riser]")
 
     for gi, gt in enumerate(cues["gunshot"]):
@@ -692,24 +735,27 @@ def main():
         si = next_idx
         next_idx += 1
         dms = max(0, int(gt * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.70[gun{gi}];")
+        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.30[gun{gi}];")
         mix_labels.append(f"[gun{gi}]")
     for fi, ft in enumerate(cues["fire"]):
         inputs += ["-i", str(auto_sfx["fire"])]
         si = next_idx
         next_idx += 1
         dms = max(0, int(ft * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.45[fire{fi}];")
+        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.22[fire{fi}];")
         mix_labels.append(f"[fire{fi}]")
     for ri, rt in enumerate(cues["rumble"]):
         inputs += ["-i", str(auto_sfx["rumble"])]
         si = next_idx
         next_idx += 1
         dms = max(0, int(rt * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.50[rum{ri}];")
+        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.26[rum{ri}];")
         mix_labels.append(f"[rum{ri}]")
 
-    af_chain.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0[aout]")
+    af_chain.append(
+        f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,"
+        f"alimiter=limit=0.92:attack=5:release=80[aout]"
+    )
 
     run([
         "ffmpeg", "-y", *inputs,
@@ -720,7 +766,7 @@ def main():
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(args.output_file),
     ])
-    print("DONE! Full @Thekohistani documentary short saved:", args.output_file)
+    print("DONE! Balanced @Thekohistani documentary saved:", args.output_file)
 
 
 if __name__ == "__main__":
