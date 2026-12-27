@@ -6,6 +6,13 @@ on:
       drive_folder_url:
         description: 'Google Drive Input Folder Link (Anyone with link)'
         required: true
+      aspect_ratio:
+        description: 'Video Size (9:16 Shorts ya 16:9 YouTube)'
+        type: choice
+        default: '9:16'
+        options:
+          - '9:16'
+          - '16:9'
       date_scroll:
         description: 'Top-Left Parchment Date Scroll (e.g. 1914 AD)'
         default: '1914 AD'
@@ -51,6 +58,7 @@ jobs:
           python3 edit_kosthani.py \
             --input-dir input \
             --output-file output/Kosthani_Final.mp4 \
+            --aspect "${{ github.event.inputs.aspect_ratio }}" \
             --date-scroll "${{ github.event.inputs.date_scroll }}" \
             --kicker "${{ github.event.inputs.kicker_text }}" \
             --title "${{ github.event.inputs.hook_title }}" \
