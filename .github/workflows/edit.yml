@@ -1,0 +1,59 @@
+name: Behind The Money Auto-Editor
+
+on:
+  workflow_dispatch:
+    inputs:
+      drive_folder_url:
+        description: 'Google Drive Input Folder Link (Anyone with link)'
+        required: true
+      aspect_ratio:
+        description: 'Video Aspect Ratio'
+        type: choice
+        default: '16:9'
+        options:
+          - '16:9'
+          - '9:16'
+      hook_title:
+        description: 'Frame 0 Hook Title'
+        default: 'BEHIND THE MONEY'
+      kicker_text:
+        description: 'Crimson Kicker Text'
+        default: 'DOCUMENTARY'
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FFmpeg, Fonts & Python Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-ebgaramond
+          pip install gdown faster-whisper pillow
+
+      - name: Download Files from Google Drive
+        run: |
+          mkdir -p input output
+          if [[ "${{ github.event.inputs.drive_folder_url }}" == *"/folders/"* ]]; then
+            gdown --folder "${{ github.event.inputs.drive_folder_url }}" -O input
+          else
+            gdown --fuzzy "${{ github.event.inputs.drive_folder_url }}" -O input/
+          fi
+          ls -la input
+
+      - name: Run Behind The Money Editor
+        run: |
+          python3 edit_btm.py \
+            --input-dir input \
+            --output-file output/BTM_Final.mp4 \
+            --aspect "${{ github.event.inputs.aspect_ratio }}" \
+            --title "${{ github.event.inputs.hook_title }}" \
+            --kicker "${{ github.event.inputs.kicker_text }}"
+
+      - name: Save Final Video for Download
+        uses: actions/upload-artifact@v4
+        with:
+          name: BTM-Edited-Video
+          path: output/BTM_Final.mp4
+          retention-days: 30
