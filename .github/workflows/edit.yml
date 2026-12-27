@@ -13,6 +13,17 @@ on:
         options:
           - '9:16'
           - '16:9'
+      bgm_mood:
+        description: 'BGM Music Mood (Auto script/title se khud choose karega)'
+        type: choice
+        default: 'Auto'
+        options:
+          - 'Auto'
+          - 'War / Epic'
+          - 'Dark Mystery'
+          - 'Tragic / Emotional'
+          - 'Historical'
+          - 'Money / Thriller'
       date_scroll:
         description: 'Top-Left Parchment Date Scroll (e.g. 1914 AD)'
         default: '1914 AD'
@@ -54,11 +65,14 @@ jobs:
           ls -la input
 
       - name: Run The Kosthani Style Editor
+        env:
+          JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
         run: |
           python3 edit_kosthani.py \
             --input-dir input \
             --output-file output/Kosthani_Final.mp4 \
             --aspect "${{ github.event.inputs.aspect_ratio }}" \
+            --bgm-mood "${{ github.event.inputs.bgm_mood }}" \
             --date-scroll "${{ github.event.inputs.date_scroll }}" \
             --kicker "${{ github.event.inputs.kicker_text }}" \
             --title "${{ github.event.inputs.hook_title }}" \
