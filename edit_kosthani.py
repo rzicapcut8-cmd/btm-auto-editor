@@ -2,9 +2,12 @@ import argparse
 import glob
 import math
 import os
+import random
 import re
+import struct
 import subprocess
 import sys
+import wave
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -20,7 +23,6 @@ VOICE_FILTER = (
     "loudnorm=I=-15:TP=-1.2:LRA=8"
 )
 
-# Exact Kohistani grade (kohistani-grade.json translated to FFmpeg)
 KOHISTANI_GRADE = (
     "eq=brightness=-0.06:contrast=1.18:saturation=0.82:gamma=0.92,"
     "colorbalance=rs=0.05:gs=0.01:bs=-0.05:rm=0.04:bm=-0.04,"
@@ -73,6 +75,106 @@ def find_sans_font():
         if os.path.exists(c):
             return c
     return "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+
+
+def write_stereo_wav(path, samples_lr, sr=48000):
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames = bytearray()
+        for l_val, r_val in samples_lr:
+            li = max(-32767, min(32767, int(l_val * 32767)))
+            ri = max(-32767, min(32767, int(r_val * 32767)))
+            frames.extend(struct.pack("<hh", li, ri))
+        wf.writeframes(frames)
+
+
+def generate_cinematic_sfx(work_dir):
+    """Synthesize broadcast-grade documentary SFX (boom, 2 whooshes, riser)."""
+    sr = 48000
+    rng = random.Random(42)
+
+    # 1. Deep Sub-Bass Documentary Boom (2.6s)
+    raw_boom = work_dir / "raw_boom.wav"
+    boom_wav = work_dir / "auto_sfx_boom.wav"
+    dur = 2.6
+    n = int(sr * dur)
+    out = []
+    lp = 0.0
+    for i in range(n):
+        t = i / sr
+        env = min(1.0, t / 0.008) * math.exp(-2.0 * t)
+        phase = 2.0 * math.pi * (34.0 * t + (64.0 / 8.5) * (1.0 - math.exp(-8.5 * t)))
+        sub = math.sin(phase) * 0.78 + math.sin(phase * 2.0) * 0.22 * math.exp(-4.5 * t)
+        lp = lp * 0.92 + (rng.uniform(-1.0, 1.0)) * 0.08
+        hit = lp * 1.4 * math.exp(-13.0 * t)
+        val = (sub + hit) * env * 0.92
+        out.append((val, val))
+    write_stereo_wav(raw_boom, out, sr)
+    run([
+        "ffmpeg", "-y", "-i", str(raw_boom),
+        "-af", "lowpass=f=260,aecho=0.8:0.85:45|95:0.45|0.25,loudnorm=I=-13:TP=-1.0",
+        "-ar", "48000", "-ac", "2", str(boom_wav)
+    ])
+
+    # 2. Two Distinct Stereo Transition Whooshes
+    whoosh_files = []
+    for wi, (wdur, pan_dir, f_peak) in enumerate([(0.85, 1, 0.24), (0.95, -1, 0.16)], 1):
+        raw_w = work_dir / f"raw_whoosh{wi}.wav"
+        w_wav = work_dir / f"auto_sfx_whoosh{wi}.wav"
+        wn = int(sr * wdur)
+        wout = []
+        lp1 = 0.0
+        lp2 = 0.0
+        for i in range(wn):
+            t = i / sr
+            u = t / wdur
+            env = (math.sin(math.pi * u) ** 1.7)
+            alpha = 0.02 + f_peak * (math.sin(math.pi * min(1.0, u * 1.05)) ** 2.2)
+            noise = rng.uniform(-1.0, 1.0)
+            lp1 = lp1 + alpha * (noise - lp1)
+            lp2 = lp2 + (alpha * 0.6) * (lp1 - lp2)
+            air = (lp1 - lp2 * 0.45) * 1.9 + math.sin(2.0 * math.pi * (55.0 + 70.0 * env) * t) * 0.18
+            sig = air * env
+            pan = 0.5 + 0.38 * pan_dir * (2.0 * u - 1.0)
+            wout.append((sig * (1.0 - pan) * 1.4, sig * pan * 1.4))
+        write_stereo_wav(raw_w, wout, sr)
+        run([
+            "ffmpeg", "-y", "-i", str(raw_w),
+            "-af", "highpass=f=75,lowpass=f=3200,aecho=0.8:0.8:25:0.25,loudnorm=I=-15:TP=-1.0",
+            "-ar", "48000", "-ac", "2", str(w_wav)
+        ])
+        whoosh_files.append(w_wav)
+
+    # 3. Cinematic Suspense Riser (3.2s)
+    raw_riser = work_dir / "raw_riser.wav"
+    riser_wav = work_dir / "auto_sfx_riser.wav"
+    rdur = 3.2
+    rn = int(sr * rdur)
+    rout = []
+    lp = 0.0
+    phase1 = 0.0
+    phase2 = 0.0
+    for i in range(rn):
+        t = i / sr
+        u = t / rdur
+        env = (u ** 2.1) * (1.0 if t < rdur - 0.03 else max(0.0, (rdur - t) / 0.03))
+        freq = 44.0 + 130.0 * (u ** 2.0)
+        phase1 += 2.0 * math.pi * freq / sr
+        phase2 += 2.0 * math.pi * (freq * 1.5) / sr
+        alpha = 0.015 + 0.25 * (u ** 2.0)
+        lp = lp + alpha * (rng.uniform(-1.0, 1.0) - lp)
+        sig = (math.sin(phase1) * 0.45 + math.sin(phase2) * 0.25 + lp * 1.1) * env
+        rout.append((sig, sig))
+    write_stereo_wav(raw_riser, rout, sr)
+    run([
+        "ffmpeg", "-y", "-i", str(raw_riser),
+        "-af", "highpass=f=50,lowpass=f=3800,aecho=0.8:0.88:50|110:0.4|0.25,loudnorm=I=-14:TP=-1.0",
+        "-ar", "48000", "-ac", "2", str(riser_wav)
+    ])
+
+    return {"boom": boom_wav, "whoosh": whoosh_files, "riser": riser_wav}
 
 
 def find_inputs(input_dir):
@@ -128,7 +230,6 @@ def build_paced_voiceover(vo_studio, work_dir, total_clips_dur):
     if max_pauses <= 0 or not silences:
         return vo_studio, []
 
-    # Pick evenly spaced natural sentence boundaries
     step = max(1, len(silences) // (max_pauses + 1))
     cut_points = [silences[i] for i in range(step, len(silences), step)][:max_pauses]
     pause_len = min(1.6, max(1.15, spare / len(cut_points)))
@@ -171,22 +272,17 @@ def build_paced_voiceover(vo_studio, work_dir, total_clips_dur):
 
 
 def draw_parchment_scroll(out_png, date_text, serif_path):
-    """Top-left aged-gold parchment scroll with dark chains (x:120, y:292, w:290)."""
     w, h = 1080, 1920
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     sx, sy, sw, sh = 120, 292, 290, 82
-
-    # Dark iron chains hanging from top
     for cx in (sx + 38, sx + sw - 38):
         for cy in range(210, sy, 14):
             draw.ellipse([cx - 5, cy, cx + 5, cy + 12], outline=(35, 30, 26, 230), width=3)
 
-    # Drop shadow
     draw.rounded_rectangle([sx + 6, sy + 8, sx + sw + 6, sy + sh + 8], radius=10, fill=(0, 0, 0, 140))
 
-    # Aged-gold horizontal gradient (#7d541f -> #96682b -> #855a22 -> #5e3d13)
     stops = [(125, 84, 31), (150, 104, 43), (133, 90, 34), (94, 61, 19)]
     grad = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(grad)
@@ -215,7 +311,6 @@ def draw_parchment_scroll(out_png, date_text, serif_path):
 
 
 def draw_hook_heading(out_png, kicker, title, serif_path):
-    """Centered Frame 0 hook heading inside 9:16 safe zone (top: 430px)."""
     w, h = 1080, 1920
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -234,7 +329,6 @@ def draw_hook_heading(out_png, kicker, title, serif_path):
     draw.rectangle([(w - 240) // 2, y, (w + 240) // 2, y + 3], fill=(200, 30, 43, 255))
     y += 22
 
-    # Wrap within safe zone width (120..888 -> 768px)
     words = title.upper().split()
     lines, cur = [], ""
     for word in words:
@@ -259,7 +353,6 @@ def draw_hook_heading(out_png, kicker, title, serif_path):
 
 
 def draw_chapter_heading(out_png, stat_text, label_text, serif_path, sans_path):
-    """Mid-video chapter header: 78px EB Garamond stat + crimson rule + 32px Montserrat label."""
     w, h = 1080, 1920
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -277,7 +370,6 @@ def draw_chapter_heading(out_png, stat_text, label_text, serif_path, sans_path):
     draw.rectangle([(w - 220) // 2, y, (w + 220) // 2, y + 3], fill=(200, 30, 43, 255))
     y += 22
 
-    # Simulated letter-spacing for uppercase Montserrat label
     spaced = " ".join(list(label_text.upper()))
     lb = draw.textbbox((0, 0), spaced, font=font_l)
     lw = lb[2] - lb[0]
@@ -287,7 +379,6 @@ def draw_chapter_heading(out_png, stat_text, label_text, serif_path, sans_path):
 
 
 def draw_crimson_vignette(out_png):
-    """Subtle radial crimson vignette wash rgba(200, 30, 43, 0.44) for turning-point beat."""
     w, h = 1080, 1920
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     px = img.load()
@@ -296,7 +387,7 @@ def draw_crimson_vignette(out_png):
     for y in range(0, h, 4):
         for x in range(0, w, 4):
             d = math.hypot(x - cx, y - cy) / max_d
-            a = int(max(0.0, (d - 0.35) / 0.65) ** 1.6 * 112)  # max ~0.44 opacity
+            a = int(max(0.0, (d - 0.35) / 0.65) ** 1.6 * 112)
             if a > 0:
                 for dy in range(4):
                     for dx in range(4):
@@ -325,11 +416,20 @@ def main():
     serif_font = find_serif_font()
     sans_font = find_sans_font()
 
+    # Auto-generate studio cinematic SFX for any missing boom / whoosh / riser
+    auto_sfx = generate_cinematic_sfx(work)
+    if not sfx["boom"]:
+        sfx["boom"] = auto_sfx["boom"]
+    if not sfx["whoosh"]:
+        sfx["whoosh"] = auto_sfx["whoosh"]
+    if not sfx["riser"]:
+        sfx["riser"] = auto_sfx["riser"]
+
     # 1. Master voiceover with 7-stage broadcast booth chain
     vo_studio = work / "vo_studio.wav"
     run(["ffmpeg", "-y", "-i", str(voice_raw), "-af", VOICE_FILTER, "-ar", "48000", "-ac", "2", str(vo_studio)])
 
-    # 2. Prepare sequential NON-REPEATING clips (exact source duration, linear push-in)
+    # 2. Sequential NON-REPEATING clips
     clip_durs = [max(0.5, get_duration(v) - 0.05) for v in videos]
     total_clips_dur = sum(clip_durs)
 
@@ -337,8 +437,6 @@ def main():
     vo_final, pauses = build_paced_voiceover(vo_studio, work, total_clips_dur)
     vo_final_dur = get_duration(vo_final)
     total_dur = total_clips_dur
-
-    print(f"Clips: {len(videos)} (total {total_clips_dur:.2f}s) | Voiceover paced: {vo_final_dur:.2f}s | Pauses: {pauses}")
 
     clip_files = []
     cut_times = []
@@ -353,7 +451,6 @@ def main():
             f"crop={w}:{h}:'(iw-ow)/2':'(ih-oh)/2',"
             f"{KOHISTANI_GRADE}"
         )
-        # Frame 0 never black; dip-to-black curtain (0.14s in, 0.20s out) at clip cuts; 0.65s outro fade
         if i > 0:
             vf += ",fade=t=in:st=0:d=0.20:color=#050404"
         if i < len(videos) - 1:
@@ -384,7 +481,7 @@ def main():
     video_track = work / "video_track.mp4"
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_v), "-c", "copy", str(video_track)])
 
-    # 4. Generate Kosthani overlays (NO captions)
+    # 4. Overlays (NO captions)
     scroll_png = work / "scroll.png"
     hook_png = work / "hook.png"
     crimson_png = work / "crimson.png"
@@ -397,7 +494,7 @@ def main():
     if has_chapter:
         draw_chapter_heading(chapter_png, args.chapter_stat, args.chapter_label, serif_font, sans_font)
 
-    # 5. Composite overlays + audio mix (foley + BGM abrupt CTA cut + SFX)
+    # 5. Composite overlays + cinematic audio mix
     inputs = [
         "-i", str(video_track),   # 0
         "-i", str(vo_final),      # 1
@@ -407,7 +504,6 @@ def main():
     ]
     next_idx = 5
 
-    # Video filter graph
     climax_start = total_dur * 0.62
     climax_end = min(total_dur - 0.8, climax_start + 5.0)
     vf_chain = [
@@ -429,7 +525,6 @@ def main():
         vf_chain.append(f"{v_last}[chap]overlay=0:0:enable='between(t,{ch_start:.2f},{ch_end:.2f})'[v4];")
         v_last = "[v4]"
 
-    # Audio ducking expressions
     if pauses:
         cond = "+".join(f"between(t,{p[0]:.2f},{p[1]:.2f})" for p in pauses)
         foley_vol = f"if(gt({cond},0),0.65,0.22)"
@@ -441,7 +536,6 @@ def main():
     af_chain = [f"[0:a]volume='{foley_vol}':eval=frame[foley];"]
     mix_labels = ["[1:a]", "[foley]"]
 
-    # BGM with abrupt 0.08s cut near closing CTA word
     bgm_cut = max(1.0, min(vo_final_dur - 0.25, total_dur - 0.9))
     if bgm_raw:
         inputs += ["-stream_loop", "-1", "-i", str(bgm_raw)]
@@ -453,36 +547,39 @@ def main():
         )
         mix_labels.append("[bgm]")
 
-    # SFX: boom at 0.03s and at abrupt BGM cut
-    if sfx["boom"]:
-        for tag, delay_ms in [("boom0", 30), ("boom_end", int(bgm_cut * 1000))]:
-            inputs += ["-i", str(sfx["boom"])]
-            si = next_idx
-            next_idx += 1
-            af_chain.append(f"[{si}:a]adelay={delay_ms}|{delay_ms},volume=0.85[{tag}];")
-            mix_labels.append(f"[{tag}]")
-
-    # SFX: rotate whooshes across clip cuts
-    if sfx["whoosh"]:
-        for ci, ct in enumerate(cut_times[:8]):
-            wf = sfx["whoosh"][ci % len(sfx["whoosh"])]
-            inputs += ["-i", str(wf)]
-            si = next_idx
-            next_idx += 1
-            dms = max(0, int((ct - 0.12) * 1000))
-            af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.55[w{ci}];")
-            mix_labels.append(f"[w{ci}]")
-
-    # SFX: riser into climax
-    if sfx["riser"]:
-        inputs += ["-i", str(sfx["riser"])]
+    # SFX 1: Deep Cinematic Booms (Frame 0 hook, climax hit, breathing pauses, closing thud)
+    boom_times = [0.03, climax_start, bgm_cut]
+    for p_start, _ in pauses[:2]:
+        if all(abs(p_start - bt) > 2.5 for bt in boom_times):
+            boom_times.append(p_start)
+    for bi_idx, bt in enumerate(boom_times):
+        inputs += ["-i", str(sfx["boom"])]
         si = next_idx
         next_idx += 1
-        dms = max(0, int((climax_start - 1.5) * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.60[riser];")
-        mix_labels.append("[riser]")
+        dms = max(0, int(bt * 1000))
+        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.95[boom{bi_idx}];")
+        mix_labels.append(f"[boom{bi_idx}]")
 
-    af_chain.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:normalize=0[aout]")
+    # SFX 2: Rotating Stereo Whooshes across every clip cut
+    for ci, ct in enumerate(cut_times[:12]):
+        wf = sfx["whoosh"][ci % len(sfx["whoosh"])]
+        inputs += ["-i", str(wf)]
+        si = next_idx
+        next_idx += 1
+        dms = max(0, int((ct - 0.35) * 1000))
+        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.72[w{ci}];")
+        mix_labels.append(f"[w{ci}]")
+
+    # SFX 3: Cinematic Tension Riser building into climax hit
+    riser_start = max(0.5, climax_start - 3.1)
+    inputs += ["-i", str(sfx["riser"])]
+    si = next_idx
+    next_idx += 1
+    dms = int(riser_start * 1000)
+    af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.75[riser];")
+    mix_labels.append("[riser]")
+
+    af_chain.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0[aout]")
 
     run([
         "ffmpeg", "-y", *inputs,
@@ -493,7 +590,7 @@ def main():
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(args.output_file),
     ])
-    print("DONE! Kosthani Style video saved:", args.output_file)
+    print("DONE! Kosthani Style video with cinematic SFX saved:", args.output_file)
 
 
 if __name__ == "__main__":
