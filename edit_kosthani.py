@@ -156,6 +156,7 @@ def fetch_jamendo_bgm(work_dir, client_id, mood, title, kicker, script_file):
                 "-af", "loudnorm=I=-14:TP=-1.2",
                 "-ar", "48000", "-ac", "2", str(norm_wav)
             ])
+            raw_mp3.unlink(missing_ok=True)
             return norm_wav
         except Exception as e:
             print(f"Jamendo fetch warning ({tag_query}): {e}")
@@ -176,9 +177,8 @@ def write_stereo_wav(path, samples_lr, sr=48000):
 
 
 def generate_dark_orchestral_bgm(work_dir, total_dur):
-    """Fallback royalty-free dark documentary score if Jamendo/Drive/assets BGM unavailable."""
     sr = 48000
-    dur = max(12.0, min(64.0, total_dur + 2.0))
+    dur = max(16.0, min(48.0, total_dur + 2.0))
     n = int(sr * dur)
     raw_bgm = work_dir / "raw_auto_bgm.wav"
     bgm_wav = work_dir / "auto_bgm_orchestral.wav"
@@ -198,33 +198,25 @@ def generate_dark_orchestral_bgm(work_dir, total_dur):
         bass_f, low_f, mid_f, arp = chords[bar_idx]
         chord_env = min(1.0, bar_t / 0.35) * min(1.0, (4.0 - bar_t) / 0.25)
         swell = 0.78 + 0.22 * math.sin(two_pi * 0.12 * t)
-
         str_l = (math.sin(two_pi * bass_f * t) * 0.34 + math.sin(two_pi * low_f * t) * 0.22 + math.sin(two_pi * mid_f * 1.003 * t) * 0.18) * (0.45 + 0.55 * chord_env)
         str_r = (math.sin(two_pi * bass_f * t) * 0.34 + math.sin(two_pi * low_f * 0.997 * t) * 0.22 + math.sin(two_pi * mid_f * 0.997 * t) * 0.18) * (0.45 + 0.55 * chord_env)
-
         nt = bar_t % 0.5
         note_f = arp[int(bar_t // 0.5) % 4]
         p_env = min(1.0, nt / 0.012) * math.exp(-3.8 * nt)
         piano = (math.sin(two_pi * note_f * t) * 0.30 + math.sin(two_pi * note_f * 2.0 * t) * 0.14 * math.exp(-5.5 * nt)) * p_env
-
         drum = 0.0
         if 0.25 <= u <= 0.88 and (t % 1.0) < 0.32:
             bt = t % 1.0
             drum = math.sin(two_pi * (50.0 * bt + (45.0 / 12.0) * (1.0 - math.exp(-12.0 * bt)))) * math.exp(-10.0 * bt) * 0.26
-
         out.append(((str_l + piano * 0.92 + drum) * swell * 0.72, (str_r + piano * 1.08 + drum) * swell * 0.72))
 
     write_stereo_wav(raw_bgm, out, sr)
-    run([
-        "ffmpeg", "-y", "-i", str(raw_bgm),
-        "-af", "highpass=f=45,lowpass=f=3600,aecho=0.8:0.86:70|150:0.38|0.22,loudnorm=I=-14:TP=-1.2",
-        "-ar", "48000", "-ac", "2", str(bgm_wav)
-    ])
+    run(["ffmpeg", "-y", "-i", str(raw_bgm), "-af", "highpass=f=45,lowpass=f=3600,aecho=0.8:0.86:70|150:0.38|0.22,loudnorm=I=-14:TP=-1.2", "-ar", "48000", "-ac", "2", str(bgm_wav)])
+    raw_bgm.unlink(missing_ok=True)
     return bgm_wav
 
 
 def generate_cinematic_sfx(work_dir):
-    """Synthesize subtle, broadcast-balanced documentary SFX."""
     sr = 48000
     rng = random.Random(42)
     res = {}
@@ -241,6 +233,7 @@ def generate_cinematic_sfx(work_dir):
         out.append((val, val))
     write_stereo_wav(raw_boom, out, sr)
     run(["ffmpeg", "-y", "-i", str(raw_boom), "-af", "lowpass=f=220,aecho=0.8:0.84:45|95:0.40|0.20,loudnorm=I=-16:TP=-1.5", "-ar", "48000", "-ac", "2", str(boom_wav)])
+    raw_boom.unlink(missing_ok=True)
     res["boom"] = boom_wav
 
     res["whoosh"] = []
@@ -259,6 +252,7 @@ def generate_cinematic_sfx(work_dir):
             wout.append((sig * (1.0 - pan) * 1.3, sig * pan * 1.3))
         write_stereo_wav(raw_w, wout, sr)
         run(["ffmpeg", "-y", "-i", str(raw_w), "-af", "highpass=f=90,lowpass=f=2400,aecho=0.8:0.8:25:0.20,loudnorm=I=-18:TP=-1.5", "-ar", "48000", "-ac", "2", str(w_wav)])
+        raw_w.unlink(missing_ok=True)
         res["whoosh"].append(w_wav)
 
     raw_r, r_wav = work_dir / "raw_riser.wav", work_dir / "auto_sfx_riser.wav"
@@ -276,6 +270,7 @@ def generate_cinematic_sfx(work_dir):
         rout.append((sig, sig))
     write_stereo_wav(raw_r, rout, sr)
     run(["ffmpeg", "-y", "-i", str(raw_r), "-af", "highpass=f=60,lowpass=f=2800,aecho=0.8:0.86:50|110:0.35|0.20,loudnorm=I=-18:TP=-1.5", "-ar", "48000", "-ac", "2", str(r_wav)])
+    raw_r.unlink(missing_ok=True)
     res["riser"] = r_wav
 
     raw_g, g_wav = work_dir / "raw_gun.wav", work_dir / "auto_sfx_gunshot.wav"
@@ -288,6 +283,7 @@ def generate_cinematic_sfx(work_dir):
         gout.append((val, val * 0.95))
     write_stereo_wav(raw_g, gout, sr)
     run(["ffmpeg", "-y", "-i", str(raw_g), "-af", "highpass=f=120,lowpass=f=2000,aecho=0.8:0.75:90|210|380:0.42|0.25|0.12,loudnorm=I=-18:TP=-1.5", "-ar", "48000", "-ac", "2", str(g_wav)])
+    raw_g.unlink(missing_ok=True)
     res["gunshot"] = g_wav
 
     raw_f, f_wav = work_dir / "raw_fire.wav", work_dir / "auto_sfx_fire.wav"
@@ -301,6 +297,7 @@ def generate_cinematic_sfx(work_dir):
         fout.append((val, val))
     write_stereo_wav(raw_f, fout, sr)
     run(["ffmpeg", "-y", "-i", str(raw_f), "-af", "highpass=f=200,lowpass=f=4000,loudnorm=I=-22:TP=-1.5", "-ar", "48000", "-ac", "2", str(f_wav)])
+    raw_f.unlink(missing_ok=True)
     res["fire"] = f_wav
 
     raw_t, t_wav = work_dir / "raw_rumble.wav", work_dir / "auto_sfx_rumble.wav"
@@ -314,6 +311,7 @@ def generate_cinematic_sfx(work_dir):
         tout.append((val, val))
     write_stereo_wav(raw_t, tout, sr)
     run(["ffmpeg", "-y", "-i", str(raw_t), "-af", "lowpass=f=200,loudnorm=I=-20:TP=-1.5", "-ar", "48000", "-ac", "2", str(t_wav)])
+    raw_t.unlink(missing_ok=True)
     res["rumble"] = t_wav
 
     return res
@@ -324,11 +322,12 @@ def extract_zips(input_dir):
         print("Extracting ZIP:", zp)
         with zipfile.ZipFile(zp, "r") as zf:
             zf.extractall(zp.parent)
+        zp.unlink(missing_ok=True)  # Free disk space immediately
 
 
 def find_inputs(input_dir):
     extract_zips(input_dir)
-    files = sorted(Path(input_dir).rglob("*"))
+    files = sorted(Path(input_dir).rglob("*"), key=lambda p: p.name.lower())
     videos = [f for f in files if f.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm"} and not f.name.startswith("._")]
     audios = [f for f in files if f.suffix.lower() in {".mp3", ".wav", ".m4a", ".aac", ".ogg"} and not f.name.startswith("._")]
     txts = [f for f in files if f.suffix.lower() in {".txt", ".md"} and "script" in f.stem.lower()]
@@ -362,39 +361,40 @@ def find_inputs(input_dir):
         sys.exit("ERROR: Input folder mein koi video clip nahi mila.")
     if not voice:
         sys.exit("ERROR: Input folder mein koi voiceover audio nahi mila.")
+    print(f"Found {len(videos)} video clips, voiceover: {voice.name}")
     return videos, voice, bgm, sfx, script_file
 
 
 def analyze_script_cues(script_file, total_dur):
     cues = {"tragic": [], "gunshot": [], "fire": [], "rumble": []}
     if not script_file or not script_file.exists():
-        cues["tragic"].append((total_dur * 0.62, min(total_dur - 1.0, total_dur * 0.62 + 4.5)))
+        cues["tragic"].append((total_dur * 0.62, min(total_dur - 1.0, total_dur * 0.62 + 5.0)))
         return cues
 
     text = script_file.read_text(encoding="utf-8", errors="ignore")
     sentences = [s.strip() for s in re.split(r"[.!?\n]+", text) if s.strip()]
     if not sentences:
-        cues["tragic"].append((total_dur * 0.62, min(total_dur - 1.0, total_dur * 0.62 + 4.5)))
+        cues["tragic"].append((total_dur * 0.62, min(total_dur - 1.0, total_dur * 0.62 + 5.0)))
         return cues
 
     total_chars = sum(len(s) for s in sentences)
     acc = 0
     for s in sentences:
         t_start = (acc / max(1, total_chars)) * (total_dur - 1.0)
-        t_end = min(total_dur - 0.8, t_start + max(2.5, (len(s) / max(1, total_chars)) * total_dur))
+        t_end = min(total_dur - 0.8, t_start + max(3.0, (len(s) / max(1, total_chars)) * total_dur))
         words = set(re.findall(r"[a-z]+", s.lower()))
         if words & TRAGIC_WORDS:
             cues["tragic"].append((t_start, t_end))
-        if words & GUNSHOT_WORDS and len(cues["gunshot"]) < 3:
+        if words & GUNSHOT_WORDS and len(cues["gunshot"]) < 4:
             cues["gunshot"].append(t_start + 0.3)
-        if words & FIRE_WORDS and len(cues["fire"]) < 3:
+        if words & FIRE_WORDS and len(cues["fire"]) < 4:
             cues["fire"].append(t_start)
-        if words & WAR_WORDS and len(cues["rumble"]) < 3:
+        if words & WAR_WORDS and len(cues["rumble"]) < 4:
             cues["rumble"].append(t_start)
         acc += len(s)
 
     if not cues["tragic"]:
-        cues["tragic"].append((total_dur * 0.62, min(total_dur - 1.0, total_dur * 0.62 + 4.5)))
+        cues["tragic"].append((total_dur * 0.62, min(total_dur - 1.0, total_dur * 0.62 + 5.0)))
     return cues
 
 
@@ -413,7 +413,7 @@ def build_paced_voiceover(vo_studio, work_dir, total_clips_dur):
     spare = max(0.0, total_clips_dur - vo_dur - 0.8)
     silences = detect_silences(vo_studio)
 
-    max_pauses = min(12, int(spare // 1.35))
+    max_pauses = min(14, int(spare // 1.35))
     if max_pauses <= 0 or not silences:
         return vo_studio, []
 
@@ -449,6 +449,8 @@ def build_paced_voiceover(vo_studio, work_dir, total_clips_dur):
     concat_txt.write_text("\n".join(f"file '{p.resolve()}'" for p in parts))
     vo_paced = work_dir / "vo_paced.wav"
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_txt), "-c:a", "pcm_s16le", str(vo_paced)])
+    for p in parts:
+        p.unlink(missing_ok=True)
     return vo_paced, pauses
 
 
@@ -601,9 +603,11 @@ def main():
     total_dur = sum(clip_durs)
 
     vo_final, pauses = build_paced_voiceover(vo_studio, work, total_dur)
+    if vo_final != vo_studio:
+        vo_studio.unlink(missing_ok=True)
     vo_final_dur = get_duration(vo_final)
     cues = analyze_script_cues(script_file, total_dur)
-    tragic_windows = cues["tragic"][:4]
+    tragic_windows = cues["tragic"][:5]
     climax_start = tragic_windows[0][0]
 
     auto_sfx = generate_cinematic_sfx(work)
@@ -614,7 +618,6 @@ def main():
     if not sfx["riser"]:
         sfx["riser"] = auto_sfx["riser"]
 
-    # BGM priority: 1) Drive BGM -> 2) Fresh Jamendo API mood-matched BGM -> 3) Repo assets/ -> 4) Built-in fallback
     if not bgm_raw:
         jamendo_id = os.environ.get("JAMENDO_CLIENT_ID", "").strip()
         bgm_raw = fetch_jamendo_bgm(work, jamendo_id, args.bgm_mood, args.title, args.kicker, script_file)
@@ -626,6 +629,7 @@ def main():
         bgm_raw = generate_dark_orchestral_bgm(work, total_dur)
     print("USING BGM TRACK:", bgm_raw)
 
+    # Render each unique clip and immediately delete raw input clip to keep disk clean (handles 200+ clips!)
     clip_files, cut_times, t_acc = [], [], 0.0
     for i, (v, dur) in enumerate(zip(videos, clip_durs)):
         is_dramatic = any(not (t_acc + dur < ts or t_acc > te) for ts, te in tragic_windows)
@@ -645,7 +649,7 @@ def main():
         else:
             vf += f",fade=t=out:st={max(0, dur - 0.65):.3f}:d=0.65:color=#050404"
 
-        out_clip = work / f"clip_{i:03d}.mp4"
+        out_clip = work / f"clip_{i:04d}.mp4"
         cmd = ["ffmpeg", "-y", "-i", str(v), "-t", f"{dur:.3f}", "-vf", vf]
         if has_audio(v):
             cmd += [
@@ -657,8 +661,9 @@ def main():
                 "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
                 "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-ar", "48000", "-ac", "2"
             ]
-        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", str(out_clip)]
+        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", str(out_clip)]
         run(cmd)
+        v.unlink(missing_ok=True)  # Free disk space as we go
         clip_files.append(out_clip)
         t_acc += dur
 
@@ -666,6 +671,8 @@ def main():
     concat_v.write_text("\n".join(f"file '{c.resolve()}'" for c in clip_files))
     video_track = work / "video_track.mp4"
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_v), "-c", "copy", str(video_track)])
+    for c in clip_files:
+        c.unlink(missing_ok=True)  # Free disk space before final composite
 
     scroll_png, hook_png, crimson_png = work / "scroll.png", work / "hook.png", work / "crimson.png"
     draw_parchment_scroll(scroll_png, args.date_scroll, serif_font, w, h)
@@ -727,7 +734,7 @@ def main():
     mix_labels.append("[bgm]")
 
     boom_times = [0.03, climax_start, bgm_cut]
-    for p_start, _ in pauses[:4]:
+    for p_start, _ in pauses[:6]:
         if all(abs(p_start - bt) > 2.5 for bt in boom_times):
             boom_times.append(p_start)
     for idx_b, bt in enumerate(boom_times):
@@ -738,7 +745,13 @@ def main():
         af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.38[boom{idx_b}];")
         mix_labels.append(f"[boom{idx_b}]")
 
-    for ci, ct in enumerate(cut_times[:40]):
+    # Evenly distribute up to 40 tasteful whooshes across the entire video (even for 192+ clips!)
+    if len(cut_times) > 40:
+        step = len(cut_times) / 40.0
+        selected_cuts = [cut_times[int(k * step)] for k in range(40)]
+    else:
+        selected_cuts = cut_times
+    for ci, ct in enumerate(selected_cuts):
         inputs += ["-i", str(sfx["whoosh"][ci % len(sfx["whoosh"])])]
         si = next_idx
         next_idx += 1
@@ -785,11 +798,11 @@ def main():
         "-filter_complex", "".join(vf_chain) + "".join(af_chain),
         "-map", v_last, "-map", "[aout]",
         "-t", f"{total_dur:.3f}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
         str(args.output_file),
     ])
-    print("DONE! Full @Thekohistani documentary with Jamendo BGM saved:", args.output_file)
+    print("DONE! Full long-form @Thekohistani documentary saved:", args.output_file)
 
 
 if __name__ == "__main__":
