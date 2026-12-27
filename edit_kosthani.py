@@ -94,16 +94,14 @@ def write_stereo_wav(path, samples_lr, sr=48000):
 
 
 def generate_dark_orchestral_bgm(work_dir, total_dur):
-    """Royalty-free dark historical documentary score: Dm-Bb-Gm-A7 strings + haunting piano pulse + war drums."""
+    """Royalty-free dark historical documentary score: Dm-Bb-Gm-A strings + haunting piano pulse + war drums."""
     sr = 48000
     dur = max(12.0, total_dur + 2.0)
     n = int(sr * dur)
     raw_bgm = work_dir / "raw_auto_bgm.wav"
     bgm_wav = work_dir / "auto_bgm_orchestral.wav"
 
-    # 4-bar dark documentary chord progression (4s per chord): Dm -> Bb -> Gm -> A
     chords = [
-        # (bass, pad_low, pad_mid, arp_notes)
         (73.42, 146.83, 220.00, [293.66, 349.23, 440.00, 349.23]),   # Dm
         (58.27, 116.54, 174.61, [233.08, 293.66, 349.23, 293.66]),   # Bb
         (98.00, 146.83, 196.00, [293.66, 392.00, 466.16, 392.00]),   # Gm
@@ -119,46 +117,42 @@ def generate_dark_orchestral_bgm(work_dir, total_dur):
         bar_t = t % 4.0
         bass_f, low_f, mid_f, arp = chords[bar_idx]
 
-        # Smooth chord crossfade envelope
         chord_env = min(1.0, bar_t / 0.35) * min(1.0, (4.0 - bar_t) / 0.25)
         swell = 0.78 + 0.22 * math.sin(two_pi * 0.12 * t)
 
-        # Warm bowed cello / dark strings pad (rich harmonics, slightly detuned L/R for stereo width)
         str_l = (
             math.sin(two_pi * bass_f * t) * 0.34
             + math.sin(two_pi * low_f * t) * 0.22
             + math.sin(two_pi * low_f * 2.0 * t) * 0.08
-            + math.sin(two_pi * mid_f * 1.003 * t) * 0.16
-            + math.sin(two_pi * mid_f * 2.003 * t) * 0.05
+            + math.sin(two_pi * mid_f * 1.003 * t) * 0.18
+            + math.sin(two_pi * mid_f * 2.003 * t) * 0.06
         ) * (0.45 + 0.55 * chord_env)
         str_r = (
             math.sin(two_pi * bass_f * t) * 0.34
             + math.sin(two_pi * low_f * 0.997 * t) * 0.22
             + math.sin(two_pi * low_f * 1.997 * t) * 0.08
-            + math.sin(two_pi * mid_f * 0.997 * t) * 0.16
-            + math.sin(two_pi * mid_f * 1.997 * t) * 0.05
+            + math.sin(two_pi * mid_f * 0.997 * t) * 0.18
+            + math.sin(two_pi * mid_f * 1.997 * t) * 0.06
         ) * (0.45 + 0.55 * chord_env)
 
-        # Haunting documentary piano/harp ostinato pulse (clearly audible on phone & laptop speakers)
         step_dur = 0.5
         step_idx = int(bar_t // step_dur) % 4
         nt = bar_t % step_dur
         note_f = arp[step_idx]
-        p_env = min(1.0, nt / 0.012) * math.exp(-4.2 * nt)
+        p_env = min(1.0, nt / 0.012) * math.exp(-3.8 * nt)
         piano = (
-            math.sin(two_pi * note_f * t) * 0.24
-            + math.sin(two_pi * note_f * 2.0 * t) * 0.10 * math.exp(-6.0 * nt)
-            + math.sin(two_pi * note_f * 3.0 * t) * 0.04 * math.exp(-9.0 * nt)
+            math.sin(two_pi * note_f * t) * 0.30
+            + math.sin(two_pi * note_f * 2.0 * t) * 0.14 * math.exp(-5.5 * nt)
+            + math.sin(two_pi * note_f * 3.0 * t) * 0.05 * math.exp(-8.5 * nt)
         ) * p_env
 
-        # Subtle war-drum heartbeat pulse during middle escalation (30% -> 85%)
         drum = 0.0
-        if 0.30 <= u <= 0.88:
+        if 0.25 <= u <= 0.88:
             bt = t % 1.0
             if bt < 0.32:
                 d_env = math.exp(-10.0 * bt)
                 d_phase = two_pi * (50.0 * bt + (45.0 / 12.0) * (1.0 - math.exp(-12.0 * bt)))
-                drum = math.sin(d_phase) * d_env * 0.24
+                drum = math.sin(d_phase) * d_env * 0.26
 
         val_l = (str_l + piano * 0.92 + drum) * swell * 0.72
         val_r = (str_r + piano * 1.08 + drum) * swell * 0.72
@@ -167,7 +161,7 @@ def generate_dark_orchestral_bgm(work_dir, total_dur):
     write_stereo_wav(raw_bgm, out, sr)
     run([
         "ffmpeg", "-y", "-i", str(raw_bgm),
-        "-af", "highpass=f=45,lowpass=f=3200,aecho=0.8:0.86:70|150:0.38|0.22,loudnorm=I=-14:TP=-1.2",
+        "-af", "highpass=f=45,lowpass=f=3600,aecho=0.8:0.86:70|150:0.38|0.22,loudnorm=I=-14:TP=-1.2",
         "-ar", "48000", "-ac", "2", str(bgm_wav)
     ])
     return bgm_wav
@@ -179,7 +173,6 @@ def generate_cinematic_sfx(work_dir):
     rng = random.Random(42)
     res = {}
 
-    # 1. Deep Sub-Bass Boom (2.4s)
     raw_boom, boom_wav = work_dir / "raw_boom.wav", work_dir / "auto_sfx_boom.wav"
     out, lp = [], 0.0
     for i in range(int(sr * 2.4)):
@@ -198,7 +191,6 @@ def generate_cinematic_sfx(work_dir):
     ])
     res["boom"] = boom_wav
 
-    # 2. Two Subtle Rotating Stereo Whooshes
     res["whoosh"] = []
     for wi, (wdur, pan_dir, f_peak) in enumerate([(0.75, 1, 0.18), (0.85, -1, 0.13)], 1):
         raw_w, w_wav = work_dir / f"raw_w{wi}.wav", work_dir / f"auto_sfx_whoosh{wi}.wav"
@@ -221,7 +213,6 @@ def generate_cinematic_sfx(work_dir):
         ])
         res["whoosh"].append(w_wav)
 
-    # 3. Subtle Tension Riser (3.0s)
     raw_r, r_wav = work_dir / "raw_riser.wav", work_dir / "auto_sfx_riser.wav"
     rout, lp, p1, p2 = [], 0.0, 0.0, 0.0
     rdur = 3.0
@@ -243,7 +234,6 @@ def generate_cinematic_sfx(work_dir):
     ])
     res["riser"] = r_wav
 
-    # 4. Distant Gunshot Echo (1.8s)
     raw_g, g_wav = work_dir / "raw_gun.wav", work_dir / "auto_sfx_gunshot.wav"
     gout, lp = [], 0.0
     for i in range(int(sr * 1.8)):
@@ -260,7 +250,6 @@ def generate_cinematic_sfx(work_dir):
     ])
     res["gunshot"] = g_wav
 
-    # 5. Subtle Fire Crackle (4.0s)
     raw_f, f_wav = work_dir / "raw_fire.wav", work_dir / "auto_sfx_fire.wav"
     fout, lp = [], 0.0
     for i in range(int(sr * 4.0)):
@@ -278,7 +267,6 @@ def generate_cinematic_sfx(work_dir):
     ])
     res["fire"] = f_wav
 
-    # 6. Distant Tank / Artillery Rumble (4.0s)
     raw_t, t_wav = work_dir / "raw_rumble.wav", work_dir / "auto_sfx_rumble.wav"
     tout, lp = [], 0.0
     for i in range(int(sr * 4.0)):
@@ -596,6 +584,7 @@ def main():
         sfx["riser"] = auto_sfx["riser"]
     if not bgm_raw:
         bgm_raw = generate_dark_orchestral_bgm(work, total_dur)
+    print("USING BGM TRACK:", bgm_raw)
 
     # 5. Render each unique clip with push-in (1.00->1.12) or dramatic punch-in (1.12->1.21)
     clip_files, cut_times, t_acc = [], [], 0.0
@@ -678,27 +667,27 @@ def main():
         vf_chain.append(f"{v_last}[chap]overlay=0:0:enable='between(t,{ch_start:.2f},{ch_end:.2f})'[v4];")
         v_last = "[v4]"
 
-    # Real-time sidechain voice ducking for BGM & Natural Foley
+    # Gentle, broadcast-calibrated sidechain voice ducking (ducks ~7-8 dB under voice, swells clearly in pauses)
     af_chain = [
         f"[1:a]apad=whole_dur={total_dur:.3f},asplit=3[vo_main][vo_sc_bgm][vo_sc_foley];",
         "[0:a]volume=0.55[foley_pre];",
-        "[foley_pre][vo_sc_foley]sidechaincompress=threshold=0.025:ratio=4.5:attack=40:release=380:makeup=1[foley];",
+        "[foley_pre][vo_sc_foley]sidechaincompress=threshold=0.06:ratio=2.4:attack=50:release=400:makeup=1[foley];",
     ]
     mix_labels = ["[vo_main]", "[foley]"]
 
-    # BGM: clearly audible during pauses (36%), sidechain-ducks smoothly under voice (~14-15%),
-    # dips to ~7% on tragic lines, and cuts abruptly (0.08s) on final CTA
+    # BGM: clearly audible in pauses (45%), smoothly ducks to ~18-20% under voice,
+    # dips to ~9-10% on tragic lines, and cuts abruptly (0.08s) on final CTA
     bgm_cut = max(1.0, min(vo_final_dur - 0.25, total_dur - 0.9))
     inputs += ["-stream_loop", "-1", "-i", str(bgm_raw)]
     bi = next_idx
     next_idx += 1
     af_chain.append(
         f"[{bi}:a]aresample=48000,atrim=0:{bgm_cut + 0.1:.3f},"
-        f"volume='if(gt({tragic_expr},0),0.18,0.36)':eval=frame,"
+        f"volume='if(gt({tragic_expr},0),0.24,0.45)':eval=frame,"
         f"afade=t=out:st={bgm_cut:.3f}:d=0.08[bgm_pre];"
     )
     af_chain.append(
-        "[bgm_pre][vo_sc_bgm]sidechaincompress=threshold=0.02:ratio=5.5:attack=35:release=420:makeup=1[bgm];"
+        "[bgm_pre][vo_sc_bgm]sidechaincompress=threshold=0.06:ratio=2.4:attack=50:release=450:makeup=1[bgm];"
     )
     mix_labels.append("[bgm]")
 
