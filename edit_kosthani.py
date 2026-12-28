@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 import wave
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
@@ -27,11 +28,10 @@ VOICE_FILTER = (
     "loudnorm=I=-15:TP=-1.2:LRA=8"
 )
 
-KOHISTANI_GRADE = (
+# Fast Kohistani color grade (no heavy per-pixel vignette/temporal noise)
+KOHISTANI_GRADE_FAST = (
     "eq=brightness=-0.06:contrast=1.18:saturation=0.82:gamma=0.92,"
-    "colorbalance=rs=0.05:gs=0.01:bs=-0.05:rm=0.04:bm=-0.04,"
-    "noise=alls=7:allf=t+u,"
-    "vignette=PI/4.2"
+    "colorbalance=rs=0.05:gs=0.01:bs=-0.05:rm=0.04:bm=-0.04"
 )
 
 TRAGIC_WORDS = {
@@ -46,7 +46,6 @@ MONEY_WORDS = {"money", "bank", "billion", "dollar", "crash", "economy", "rich",
 
 
 def run(cmd):
-    print("RUN:", " ".join(cmd))
     subprocess.run(cmd, check=True)
 
 
@@ -113,11 +112,10 @@ def pick_jamendo_tags(mood, title, kicker, script_file):
 
 
 def fetch_jamendo_bgm(work_dir, client_id, mood, title, kicker, script_file):
-    """Fetch a fresh, copyright-free instrumental BGM track from Jamendo API matching the video's mood."""
     if not client_id:
         return None
     tags = pick_jamendo_tags(mood, title, kicker, script_file)
-    print(f"Searching Jamendo BGM | Mood: {mood} | Tags: {tags}")
+    print(f"Searching Jamendo BGM | Mood: {mood} | Tags: {tags}", flush=True)
 
     for tag_query in [tags, "cinematic+orchestral", "cinematic"]:
         params = urllib.parse.urlencode({
@@ -147,7 +145,7 @@ def fetch_jamendo_bgm(work_dir, client_id, mood, title, kicker, script_file):
                 dl_url = chosen.get("audio")
             raw_mp3 = work_dir / "jamendo_bgm_raw.mp3"
             norm_wav = work_dir / "jamendo_bgm.wav"
-            print(f"Selected Jamendo BGM: '{chosen.get('name')}' by {chosen.get('artist_name')} ({chosen.get('duration')}s)")
+            print(f"Selected Jamendo BGM: '{chosen.get('name')}' by {chosen.get('artist_name')} ({chosen.get('duration')}s)", flush=True)
             dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "KosthaniAutoEditor/1.0"})
             with urllib.request.urlopen(dl_req, timeout=60) as audio_resp:
                 raw_mp3.write_bytes(audio_resp.read())
@@ -159,7 +157,7 @@ def fetch_jamendo_bgm(work_dir, client_id, mood, title, kicker, script_file):
             raw_mp3.unlink(missing_ok=True)
             return norm_wav
         except Exception as e:
-            print(f"Jamendo fetch warning ({tag_query}): {e}")
+            print(f"Jamendo fetch warning ({tag_query}): {e}", flush=True)
     return None
 
 
@@ -319,7 +317,7 @@ def generate_cinematic_sfx(work_dir):
 
 def extract_zips(input_dir):
     for zp in list(Path(input_dir).rglob("*.zip")):
-        print("Extracting ZIP:", zp)
+        print("Extracting ZIP:", zp, flush=True)
         with zipfile.ZipFile(zp, "r") as zf:
             zf.extractall(zp.parent)
         zp.unlink(missing_ok=True)
@@ -361,7 +359,7 @@ def find_inputs(input_dir):
         sys.exit("ERROR: Input folder mein koi video clip nahi mila.")
     if not voice:
         sys.exit("ERROR: Input folder mein koi voiceover audio nahi mila.")
-    print(f"Found {len(videos)} video clips, voiceover: {voice.name}")
+    print(f"Found {len(videos)} video clips, voiceover: {voice.name}", flush=True)
     return videos, voice, bgm, sfx, script_file
 
 
@@ -452,6 +450,24 @@ def build_paced_voiceover(vo_studio, work_dir, total_clips_dur):
     for p in parts:
         p.unlink(missing_ok=True)
     return vo_paced, pauses
+
+
+def draw_dark_vignette(out_png, w, h):
+    """Pre-rendered static vignette overlay (100x faster than FFmpeg vignette filter)."""
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    px = img.load()
+    cx, cy = w / 2.0, h / 2.0
+    max_d = math.hypot(cx, cy)
+    for y in range(0, h, 8):
+        for x in range(0, w, 8):
+            d = math.hypot(x - cx, y - cy) / max_d
+            a = int(max(0.0, (d - 0.42) / 0.58) ** 1.8 * 115)
+            if a > 0:
+                for dy in range(8):
+                    for dx in range(8):
+                        if x + dx < w and y + dy < h:
+                            px[x + dx, y + dy] = (0, 0, 0, a)
+    img.save(out_png)
 
 
 def draw_parchment_scroll(out_png, date_text, serif_path, w, h):
@@ -562,16 +578,62 @@ def draw_crimson_vignette(out_png, w, h):
     px = img.load()
     cx, cy = w / 2.0, h / 2.0
     max_d = math.hypot(cx, cy)
-    for y in range(0, h, 4):
-        for x in range(0, w, 4):
+    for y in range(0, h, 8):
+        for x in range(0, w, 8):
             d = math.hypot(x - cx, y - cy) / max_d
             a = int(max(0.0, (d - 0.35) / 0.65) ** 1.6 * 112)
             if a > 0:
-                for dy in range(4):
-                    for dx in range(4):
+                for dy in range(8):
+                    for dx in range(8):
                         if x + dx < w and y + dy < h:
                             px[x + dx, y + dy] = (200, 30, 43, a)
     img.save(out_png)
+
+
+def render_single_clip(idx, total, v, dur, w, h, is_dramatic, work, is_first, is_last):
+    """Fast clip encoder: ultrafast preset + clean grade + dip-to-black + NO slow scale:eval=frame."""
+    vf = f"fps=30,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},{KOHISTANI_GRADE_FAST}"
+    if not is_first:
+        vf += ",fade=t=in:st=0:d=0.18:color=#050404"
+    if not is_last:
+        vf += f",fade=t=out:st={max(0, dur - 0.14):.3f}:d=0.14:color=#050404"
+    else:
+        vf += f",fade=t=out:st={max(0, dur - 0.65):.3f}:d=0.65:color=#050404"
+
+    # Fast alternating punch-in crop (subtle zoom without re-initializing swscale every frame)
+    if is_dramatic:
+        cw, ch = int(w * 0.90) // 2 * 2, int(h * 0.90) // 2 * 2
+        vf = f"fps=30,scale={w}:{h}:force_original_aspect_ratio=increase,crop={cw}:{ch},scale={w}:{h},{KOHISTANI_GRADE_FAST}"
+        if not is_first:
+            vf += ",fade=t=in:st=0:d=0.18:color=#050404"
+        if not is_last:
+            vf += f",fade=t=out:st={max(0, dur - 0.14):.3f}:d=0.14:color=#050404"
+        else:
+            vf += f",fade=t=out:st={max(0, dur - 0.65):.3f}:d=0.65:color=#050404"
+
+    out_clip = work / f"clip_{idx:04d}.mp4"
+    if has_audio(v):
+        cmd = [
+            "ffmpeg", "-y", "-loglevel", "error", "-i", str(v),
+            "-t", f"{dur:.3f}", "-vf", vf,
+            "-af", f"aresample=48000,afade=t=in:st=0:d=0.14,afade=t=out:st={max(0, dur - 0.14):.3f}:d=0.14",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k", str(out_clip)
+        ]
+    else:
+        cmd = [
+            "ffmpeg", "-y", "-loglevel", "error", "-i", str(v),
+            "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
+            "-t", f"{dur:.3f}", "-vf", vf,
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "160k", str(out_clip)
+        ]
+    subprocess.run(cmd, check=True)
+    v.unlink(missing_ok=True)
+    if (idx + 1) % 10 == 0 or idx == total - 1:
+        print(f"Rendered {idx + 1}/{total} clips...", flush=True)
+    return idx, out_clip
 
 
 def main():
@@ -596,8 +658,9 @@ def main():
     serif_font = find_serif_font()
     sans_font = find_sans_font()
 
+    print("1/4 Mastering studio voiceover...", flush=True)
     vo_studio = work / "vo_studio.wav"
-    run(["ffmpeg", "-y", "-i", str(voice_raw), "-af", VOICE_FILTER, "-ar", "48000", "-ac", "2", str(vo_studio)])
+    run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(voice_raw), "-af", VOICE_FILTER, "-ar", "48000", "-ac", "2", str(vo_studio)])
 
     clip_durs = [min(8.0, max(0.5, get_duration(v) - 0.05)) for v in videos]
     total_dur = sum(clip_durs)
@@ -627,95 +690,43 @@ def main():
             bgm_raw = repo_bgms[0]
     if not bgm_raw:
         bgm_raw = generate_dark_orchestral_bgm(work, total_dur)
-    print("USING BGM TRACK:", bgm_raw)
+    print("USING BGM TRACK:", bgm_raw, flush=True)
 
-    # Render each unique clip (inputs ALWAYS placed before output filters -vf/-af/-t!)
-    clip_files, cut_times, t_acc = [], [], 0.0
+    # 2/4 Render all clips in parallel using all available CPU cores
+    cut_times, t_acc = [], 0.0
+    jobs = []
     for i, (v, dur) in enumerate(zip(videos, clip_durs)):
         is_dramatic = any(not (t_acc + dur < ts or t_acc > te) for ts, te in tragic_windows)
-        z0, z1 = (1.12, 1.21) if is_dramatic else (1.00, 1.12)
-        vf = (
-            f"fps=30,scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
-            f"scale=w='trunc({w}*({z0}+{z1 - z0:.3f}*t/{dur:.3f})/2)*2':"
-            f"h='trunc({h}*({z0}+{z1 - z0:.3f}*t/{dur:.3f})/2)*2':eval=frame,"
-            f"crop={w}:{h}:'(iw-ow)/2':'(ih-oh)/2',"
-            f"{KOHISTANI_GRADE}"
-        )
-        if i > 0:
-            vf += ",fade=t=in:st=0:d=0.20:color=#050404"
+        jobs.append((i, v, dur, is_dramatic, i == 0, i == len(videos) - 1))
         if i < len(videos) - 1:
-            vf += f",fade=t=out:st={max(0, dur - 0.14):.3f}:d=0.14:color=#050404"
             cut_times.append(t_acc + dur)
-        else:
-            vf += f",fade=t=out:st={max(0, dur - 0.65):.3f}:d=0.65:color=#050404"
-
-        out_clip = work / f"clip_{i:04d}.mp4"
-        if has_audio(v):
-            cmd = [
-                "ffmpeg", "-y", "-i", str(v),
-                "-t", f"{dur:.3f}", "-vf", vf,
-                "-af", f"aresample=48000,afade=t=in:st=0:d=0.14,afade=t=out:st={max(0, dur - 0.14):.3f}:d=0.14",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "48000", "-ac", "2", str(out_clip)
-            ]
-        else:
-            cmd = [
-                "ffmpeg", "-y", "-i", str(v),
-                "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
-                "-t", f"{dur:.3f}", "-vf", vf,
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", "48000", "-ac", "2", str(out_clip)
-            ]
-        run(cmd)
-        v.unlink(missing_ok=True)
-        clip_files.append(out_clip)
         t_acc += dur
 
+    print(f"2/4 Rendering {len(jobs)} clips in parallel ({os.cpu_count() or 2} CPUs)...", flush=True)
+    rendered_map = {}
+    with ThreadPoolExecutor(max_workers=max(1, os.cpu_count() or 2)) as ex:
+        futs = [
+            ex.submit(render_single_clip, i, len(jobs), v, dur, w, h, dram, work, is_f, is_l)
+            for (i, v, dur, dram, is_f, is_l) in jobs
+        ]
+        for fut in as_completed(futs):
+            idx, path = fut.result()
+            rendered_map[idx] = path
+
+    clip_files = [rendered_map[i] for i in range(len(jobs))]
     concat_v = work / "clips_concat.txt"
     concat_v.write_text("\n".join(f"file '{c.resolve()}'" for c in clip_files))
     video_track = work / "video_track.mp4"
-    run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_v), "-c", "copy", str(video_track)])
+    run(["ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat_v), "-c", "copy", str(video_track)])
     for c in clip_files:
         c.unlink(missing_ok=True)
 
-    scroll_png, hook_png, crimson_png = work / "scroll.png", work / "hook.png", work / "crimson.png"
-    draw_parchment_scroll(scroll_png, args.date_scroll, serif_font, w, h)
-    draw_hook_heading(hook_png, args.kicker, args.title, serif_font, w, h)
-    draw_crimson_vignette(crimson_png, w, h)
-
-    has_chapter = bool(args.chapter_stat.strip() and args.chapter_label.strip())
-    chapter_png = work / "chapter.png"
-    if has_chapter:
-        draw_chapter_heading(chapter_png, args.chapter_stat, args.chapter_label, serif_font, sans_font, w, h)
-
-    inputs = [
-        "-i", str(video_track),
-        "-i", str(vo_final),
-        "-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(scroll_png),
-        "-loop", "1", "-t", "4.0", "-i", str(hook_png),
-        "-loop", "1", "-t", f"{total_dur:.3f}", "-i", str(crimson_png),
-    ]
-    next_idx = 5
-
+    # 3/4 Pre-mix complete audio track separately (super fast!)
+    print("3/4 Mixing voiceover, Jamendo BGM, sidechain ducking & SFX...", flush=True)
+    mixed_audio = work / "mixed_audio.m4a"
+    a_inputs = ["-i", str(video_track), "-i", str(vo_final)]
+    next_idx = 2
     tragic_expr = "+".join(f"between(t,{ts:.2f},{te:.2f})" for ts, te in tragic_windows)
-    vf_chain = [
-        "[3:v]fade=t=out:st=3.4:d=0.5:alpha=1[hook];",
-        f"[2:v]fade=t=out:st={max(0, total_dur - 0.8):.2f}:d=0.5:alpha=1[scroll];",
-        "[0:v][scroll]overlay=0:0[v1];",
-        "[v1][hook]overlay=0:0:enable='between(t,0,4.0)'[v2];",
-        f"[v2][4:v]overlay=0:0:enable='gt({tragic_expr},0)'[v3];",
-    ]
-    v_last = "[v3]"
-
-    if has_chapter:
-        ch_start, ch_end = total_dur * 0.45, total_dur * 0.45 + 3.4
-        inputs += ["-loop", "1", "-t", "3.4", "-i", str(chapter_png)]
-        ci = next_idx
-        next_idx += 1
-        vf_chain.append(f"[{ci}:v]fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st=2.9:d=0.45:alpha=1,setpts=PTS+{ch_start:.2f}/TB[chap];")
-        vf_chain.append(f"{v_last}[chap]overlay=0:0:enable='between(t,{ch_start:.2f},{ch_end:.2f})'[v4];")
-        v_last = "[v4]"
 
     af_chain = [
         f"[1:a]apad=whole_dur={total_dur:.3f},asplit=3[vo_main][vo_sc_bgm][vo_sc_foley];",
@@ -725,7 +736,7 @@ def main():
     mix_labels = ["[vo_main]", "[foley]"]
 
     bgm_cut = max(1.0, min(vo_final_dur - 0.25, total_dur - 0.9))
-    inputs += ["-stream_loop", "-1", "-i", str(bgm_raw)]
+    a_inputs += ["-stream_loop", "-1", "-i", str(bgm_raw)]
     bi = next_idx
     next_idx += 1
     af_chain.append(
@@ -733,9 +744,7 @@ def main():
         f"volume='if(gt({tragic_expr},0),0.24,0.45)':eval=frame,"
         f"afade=t=out:st={bgm_cut:.3f}:d=0.08[bgm_pre];"
     )
-    af_chain.append(
-        "[bgm_pre][vo_sc_bgm]sidechaincompress=threshold=0.06:ratio=2.4:attack=50:release=450:makeup=1[bgm];"
-    )
+    af_chain.append("[bgm_pre][vo_sc_bgm]sidechaincompress=threshold=0.06:ratio=2.4:attack=50:release=450:makeup=1[bgm];")
     mix_labels.append("[bgm]")
 
     boom_times = [0.03, climax_start, bgm_cut]
@@ -743,70 +752,106 @@ def main():
         if all(abs(p_start - bt) > 2.5 for bt in boom_times):
             boom_times.append(p_start)
     for idx_b, bt in enumerate(boom_times):
-        inputs += ["-i", str(sfx["boom"])]
+        a_inputs += ["-i", str(sfx["boom"])]
         si = next_idx
         next_idx += 1
         dms = max(0, int(bt * 1000))
         af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.38[boom{idx_b}];")
         mix_labels.append(f"[boom{idx_b}]")
 
-    if len(cut_times) > 40:
-        step = len(cut_times) / 40.0
-        selected_cuts = [cut_times[int(k * step)] for k in range(40)]
+    if len(cut_times) > 36:
+        step = len(cut_times) / 36.0
+        selected_cuts = [cut_times[int(k * step)] for k in range(36)]
     else:
         selected_cuts = cut_times
     for ci, ct in enumerate(selected_cuts):
-        inputs += ["-i", str(sfx["whoosh"][ci % len(sfx["whoosh"])])]
+        a_inputs += ["-i", str(sfx["whoosh"][ci % len(sfx["whoosh"])])]
         si = next_idx
         next_idx += 1
         dms = max(0, int((ct - 0.35) * 1000))
         af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.24[w{ci}];")
         mix_labels.append(f"[w{ci}]")
 
-    inputs += ["-i", str(sfx["riser"])]
+    a_inputs += ["-i", str(sfx["riser"])]
     si = next_idx
     next_idx += 1
-    dms = max(0, int((climax_start - 3.0) * 1000))
-    af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.28[riser];")
+    af_chain.append(f"[{si}:a]adelay={max(0, int((climax_start - 3.0) * 1000))}|{max(0, int((climax_start - 3.0) * 1000))},volume=0.28[riser];")
     mix_labels.append("[riser]")
 
     for gi, gt in enumerate(cues["gunshot"]):
-        inputs += ["-i", str(auto_sfx["gunshot"])]
+        a_inputs += ["-i", str(auto_sfx["gunshot"])]
         si = next_idx
         next_idx += 1
-        dms = max(0, int(gt * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.30[gun{gi}];")
+        af_chain.append(f"[{si}:a]adelay={int(gt * 1000)}|{int(gt * 1000)},volume=0.30[gun{gi}];")
         mix_labels.append(f"[gun{gi}]")
     for fi, ft in enumerate(cues["fire"]):
-        inputs += ["-i", str(auto_sfx["fire"])]
+        a_inputs += ["-i", str(auto_sfx["fire"])]
         si = next_idx
         next_idx += 1
-        dms = max(0, int(ft * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.22[fire{fi}];")
+        af_chain.append(f"[{si}:a]adelay={int(ft * 1000)}|{int(ft * 1000)},volume=0.22[fire{fi}];")
         mix_labels.append(f"[fire{fi}]")
     for ri, rt in enumerate(cues["rumble"]):
-        inputs += ["-i", str(auto_sfx["rumble"])]
+        a_inputs += ["-i", str(auto_sfx["rumble"])]
         si = next_idx
         next_idx += 1
-        dms = max(0, int(rt * 1000))
-        af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.26[rum{ri}];")
+        af_chain.append(f"[{si}:a]adelay={int(rt * 1000)}|{int(rt * 1000)},volume=0.26[rum{ri}];")
         mix_labels.append(f"[rum{ri}]")
 
-    af_chain.append(
-        f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,"
-        f"alimiter=limit=0.92:attack=5:release=80[aout]"
-    )
+    af_chain.append(f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,alimiter=limit=0.92:attack=5:release=80[aout]")
+    run([
+        "ffmpeg", "-y", "-loglevel", "error", *a_inputs,
+        "-filter_complex", "".join(af_chain),
+        "-map", "[aout]", "-t", f"{total_dur:.3f}",
+        "-c:a", "aac", "-b:a", "192k", str(mixed_audio)
+    ])
+
+    # 4/4 Final fast video composite with overlays + muxed pre-mixed audio
+    print("4/4 Compositing overlays & exporting final MP4...", flush=True)
+    scroll_png, hook_png, crimson_png, vig_png = work / "scroll.png", work / "hook.png", work / "crimson.png", work / "vig.png"
+    draw_parchment_scroll(scroll_png, args.date_scroll, serif_font, w, h)
+    draw_hook_heading(hook_png, args.kicker, args.title, serif_font, w, h)
+    draw_crimson_vignette(crimson_png, w, h)
+    draw_dark_vignette(vig_png, w, h)
+
+    has_chapter = bool(args.chapter_stat.strip() and args.chapter_label.strip())
+    chapter_png = work / "chapter.png"
+    if has_chapter:
+        draw_chapter_heading(chapter_png, args.chapter_stat, args.chapter_label, serif_font, sans_font, w, h)
+
+    v_inputs = [
+        "-i", str(video_track),
+        "-i", str(mixed_audio),
+        "-i", str(vig_png),
+        "-i", str(scroll_png),
+        "-loop", "1", "-t", "4.0", "-i", str(hook_png),
+        "-i", str(crimson_png),
+    ]
+    vf_chain = [
+        "[4:v]fade=t=out:st=3.4:d=0.5:alpha=1[hook];",
+        "[0:v][2:v]overlay=0:0[v0];",
+        "[v0][3:v]overlay=0:0[v1];",
+        "[v1][hook]overlay=0:0:enable='between(t,0,4.0)'[v2];",
+        f"[v2][5:v]overlay=0:0:enable='gt({tragic_expr},0)'[v3];",
+    ]
+    v_last = "[v3]"
+
+    if has_chapter:
+        ch_start, ch_end = total_dur * 0.45, total_dur * 0.45 + 3.4
+        v_inputs += ["-loop", "1", "-t", "3.4", "-i", str(chapter_png)]
+        vf_chain.append(f"[6:v]fade=t=in:st=0:d=0.25:alpha=1,fade=t=out:st=2.9:d=0.45:alpha=1,setpts=PTS+{ch_start:.2f}/TB[chap];")
+        vf_chain.append(f"{v_last}[chap]overlay=0:0:enable='between(t,{ch_start:.2f},{ch_end:.2f})'[v4];")
+        v_last = "[v4]"
 
     run([
-        "ffmpeg", "-y", *inputs,
-        "-filter_complex", "".join(vf_chain) + "".join(af_chain),
-        "-map", v_last, "-map", "[aout]",
+        "ffmpeg", "-y", "-loglevel", "error", *v_inputs,
+        "-filter_complex", "".join(vf_chain),
+        "-map", v_last, "-map", "1:a:0",
         "-t", f"{total_dur:.3f}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-movflags", "+faststart",
         str(args.output_file),
     ])
-    print("DONE! Full long-form @Thekohistani documentary saved:", args.output_file)
+    print("DONE! Turbo @Thekohistani documentary saved:", args.output_file, flush=True)
 
 
 if __name__ == "__main__":
