@@ -322,7 +322,7 @@ def extract_zips(input_dir):
         print("Extracting ZIP:", zp)
         with zipfile.ZipFile(zp, "r") as zf:
             zf.extractall(zp.parent)
-        zp.unlink(missing_ok=True)  # Free disk space immediately
+        zp.unlink(missing_ok=True)
 
 
 def find_inputs(input_dir):
@@ -629,7 +629,7 @@ def main():
         bgm_raw = generate_dark_orchestral_bgm(work, total_dur)
     print("USING BGM TRACK:", bgm_raw)
 
-    # Render each unique clip and immediately delete raw input clip to keep disk clean (handles 200+ clips!)
+    # Render each unique clip (inputs ALWAYS placed before output filters -vf/-af/-t!)
     clip_files, cut_times, t_acc = [], [], 0.0
     for i, (v, dur) in enumerate(zip(videos, clip_durs)):
         is_dramatic = any(not (t_acc + dur < ts or t_acc > te) for ts, te in tragic_windows)
@@ -650,20 +650,25 @@ def main():
             vf += f",fade=t=out:st={max(0, dur - 0.65):.3f}:d=0.65:color=#050404"
 
         out_clip = work / f"clip_{i:04d}.mp4"
-        cmd = ["ffmpeg", "-y", "-i", str(v), "-t", f"{dur:.3f}", "-vf", vf]
         if has_audio(v):
-            cmd += [
+            cmd = [
+                "ffmpeg", "-y", "-i", str(v),
+                "-t", f"{dur:.3f}", "-vf", vf,
                 "-af", f"aresample=48000,afade=t=in:st=0:d=0.14,afade=t=out:st={max(0, dur - 0.14):.3f}:d=0.14",
-                "-c:a", "aac", "-ar", "48000", "-ac", "2"
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", str(out_clip)
             ]
         else:
-            cmd += [
+            cmd = [
+                "ffmpeg", "-y", "-i", str(v),
                 "-f", "lavfi", "-t", f"{dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
-                "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-ar", "48000", "-ac", "2"
+                "-t", f"{dur:.3f}", "-vf", vf,
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "48000", "-ac", "2", str(out_clip)
             ]
-        cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", str(out_clip)]
         run(cmd)
-        v.unlink(missing_ok=True)  # Free disk space as we go
+        v.unlink(missing_ok=True)
         clip_files.append(out_clip)
         t_acc += dur
 
@@ -672,7 +677,7 @@ def main():
     video_track = work / "video_track.mp4"
     run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_v), "-c", "copy", str(video_track)])
     for c in clip_files:
-        c.unlink(missing_ok=True)  # Free disk space before final composite
+        c.unlink(missing_ok=True)
 
     scroll_png, hook_png, crimson_png = work / "scroll.png", work / "hook.png", work / "crimson.png"
     draw_parchment_scroll(scroll_png, args.date_scroll, serif_font, w, h)
@@ -745,7 +750,6 @@ def main():
         af_chain.append(f"[{si}:a]adelay={dms}|{dms},volume=0.38[boom{idx_b}];")
         mix_labels.append(f"[boom{idx_b}]")
 
-    # Evenly distribute up to 40 tasteful whooshes across the entire video (even for 192+ clips!)
     if len(cut_times) > 40:
         step = len(cut_times) / 40.0
         selected_cuts = [cut_times[int(k * step)] for k in range(40)]
