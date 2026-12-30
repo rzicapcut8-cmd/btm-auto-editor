@@ -6,6 +6,14 @@ on:
       drive_folder_url:
         description: 'Google Drive Input Folder Link (Anyone with link)'
         required: true
+      render_mode:
+        description: 'Render Mode (Pehle Preview check karein, ok ho toh Final chalayein)'
+        type: choice
+        default: 'Preview (480p Fast)'
+        options:
+          - 'Preview (480p Fast)'
+          - 'Test 60s (480p)'
+          - 'Final (1080p HD)'
       aspect_ratio:
         description: 'Video Size (9:16 Shorts ya 16:9 YouTube)'
         type: choice
@@ -39,6 +47,10 @@ on:
       chapter_label:
         description: 'Optional Mid-Video Chapter Label'
         default: ''
+      upload_to_drive:
+        description: 'Auto-upload to Google Drive (Reels_Preview folder)'
+        type: boolean
+        default: true
 
 jobs:
   render:
@@ -46,10 +58,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install FFmpeg, Fonts & Python Tools
+      - name: Install FFmpeg, Rclone, Fonts & Python Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-ebgaramond curl
+          sudo apt-get install -y ffmpeg rclone fonts-ebgaramond curl
           pip install gdown pillow
           mkdir -p fonts
           curl -sL "https://github.com/google/fonts/raw/main/ofl/montserrat/static/Montserrat-Bold.ttf" -o fonts/Montserrat-Bold.ttf || true
@@ -67,6 +79,7 @@ jobs:
       - name: Run The Kosthani Style Editor
         env:
           JAMENDO_CLIENT_ID: ${{ secrets.JAMENDO_CLIENT_ID }}
+          RENDER_MODE: ${{ github.event.inputs.render_mode }}
         run: |
           python3 edit_kosthani.py \
             --input-dir input \
@@ -79,9 +92,44 @@ jobs:
             --chapter-stat "${{ github.event.inputs.chapter_stat }}" \
             --chapter-label "${{ github.event.inputs.chapter_label }}"
 
-      - name: Save Final Video for Download
+      - name: Prepare Output (Preview 480p vs Final 1080p)
+        run: |
+          MODE="${{ github.event.inputs.render_mode }}"
+          if [[ "${{ github.event.inputs.aspect_ratio }}" == "9:16" ]]; then
+            SCALE="480:-2"
+          else
+            SCALE="-2:480"
+          fi
+
+          if [[ "$MODE" == "Test 60s (480p)" ]]; then
+            ffmpeg -y -i output/Kosthani_Final.mp4 -t 60 -vf "scale=${SCALE}" -c:v libx264 -preset ultrafast -crf 30 -c:a aac -b:a 96k -movflags +faststart output/Kosthani_Test60s_480p.mp4
+            echo "TARGET_FILE=output/Kosthani_Test60s_480p.mp4" >> $GITHUB_ENV
+          elif [[ "$MODE" == "Preview (480p Fast)" ]]; then
+            ffmpeg -y -i output/Kosthani_Final.mp4 -vf "scale=${SCALE}" -c:v libx264 -preset ultrafast -crf 30 -c:a aac -b:a 96k -movflags +faststart output/Kosthani_Preview_480p.mp4
+            echo "TARGET_FILE=output/Kosthani_Preview_480p.mp4" >> $GITHUB_ENV
+          else
+            ffmpeg -y -i output/Kosthani_Final.mp4 -c copy -movflags +faststart output/Kosthani_Final_Web.mp4
+            mv output/Kosthani_Final_Web.mp4 output/Kosthani_Final.mp4
+            echo "TARGET_FILE=output/Kosthani_Final.mp4" >> $GITHUB_ENV
+          fi
+          ls -lh output/
+
+      - name: Upload to Google Drive (Instant Preview)
+        if: ${{ inputs.upload_to_drive }}
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "RCLONE_CONF secret set nahi hai — Drive upload skip ho raha hai."
+            exit 0
+          fi
+          mkdir -p ~/.config/rclone
+          printf "%s\n" "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          rclone copy "$TARGET_FILE" "gdrive:Reels_Preview/" --progress
+
+      - name: Save Video Artifact (Backup)
         uses: actions/upload-artifact@v4
         with:
           name: Kosthani-Edited-Video
-          path: output/Kosthani_Final.mp4
+          path: ${{ env.TARGET_FILE }}
           retention-days: 30
